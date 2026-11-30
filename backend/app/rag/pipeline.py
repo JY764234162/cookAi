@@ -19,8 +19,7 @@ class RAGPipeline:
 
     def __init__(self):
         self.embeddings = DashScopeEmbeddings(
-            model=settings.rag.embedding_model,
-            dashscope_api_key=settings.rag.dashscope_api_key
+            model=settings.rag.embedding_model
         )
         self.text_splitter = RecursiveCharacterTextSplitter(
             chunk_size=800,
