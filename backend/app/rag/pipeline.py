@@ -4,7 +4,7 @@ RAG 管道：将菜品和技巧文档入库到 Milvus
 from typing import Optional
 from pathlib import Path
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_ollama import OllamaEmbeddings
+from langchain_community.embeddings import DashScopeEmbeddings
 from langchain_milvus import Milvus
 from langchain_core.documents import Document
 from pymilvus import MilvusClient, connections, Collection
@@ -18,9 +18,9 @@ class RAGPipeline:
     """RAG 管道：数据加载、分块、向量化、入库"""
 
     def __init__(self):
-        self.embeddings = OllamaEmbeddings(
+        self.embeddings = DashScopeEmbeddings(
             model=settings.rag.embedding_model,
-            base_url=settings.rag.ollama_base_url
+            dashscope_api_key=settings.rag.dashscope_api_key
         )
         self.text_splitter = RecursiveCharacterTextSplitter(
             chunk_size=800,
