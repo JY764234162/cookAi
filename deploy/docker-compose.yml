@@ -9,7 +9,7 @@ services:
     ports:
       - "${DB_PORT:-5432}:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - cook_postgres_data:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
@@ -30,7 +30,7 @@ services:
       - ETCD_SNAPSHOT_COUNT=50000
     command: etcd -advertise-client-urls=http://etcd:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
     volumes:
-      - etcd_data:/etcd
+      - cook_etcd_data:/etcd
     healthcheck:
       test: ["CMD", "etcdctl", "endpoint", "health"]
       interval: 30s
@@ -51,7 +51,7 @@ services:
       - "${MINIO_API_PORT:-9000}:9000"
       - "${MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
-      - minio_data:/minio_data
+      - cook_minio_data:/minio_data
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
       interval: 30s
@@ -79,7 +79,7 @@ services:
       - "${MILVUS_PORT:-19530}:19530"
       - "9091:9091"
     volumes:
-      - milvus_data:/var/lib/milvus
+      - cook_milvus_data:/var/lib/milvus
       - ./milvus/user.yaml:/milvus/configs/user.yaml:ro
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
@@ -98,7 +98,7 @@ services:
     environment:
       - MILVUS_ADDRESS=milvus:19530
     volumes:
-      - attu-data:/data
+      - cook_attu-data:/data
     depends_on:
       milvus:
         condition: service_healthy
@@ -107,11 +107,11 @@ services:
       - cookAI-net
 
 volumes:
-  postgres_data:
-  etcd_data:
-  minio_data:
-  milvus_data:
-  attu-data:
+  cook_postgres_data:
+  cook_etcd_data:
+  cook_minio_data:
+  cook_milvus_data:
+  cook_attu-data:
 
 networks:
   cookAI-net:

@@ -20,7 +20,7 @@ logger = get_logger(__name__)
 async def main():
     """执行入库流程：父块 → PostgreSQL，子块 → Milvus"""
     # HowToCook 数据源路径
-    howtocook_root = Path(__file__).resolve().parents[2] / "HowToCook"
+    howtocook_root = Path(__file__).resolve().parents[3] / "HowToCook"
     dishes_dir = howtocook_root / "dishes"
     tips_dir = howtocook_root / "tips"
 

@@ -52,7 +52,7 @@ async def check_environment():
         return False
 
     # 检查 HowToCook 数据
-    howtocook_root = Path(__file__).resolve().parents[2] / "HowToCook"
+    howtocook_root = Path(__file__).resolve().parents[3] / "HowToCook"
     tips_dir = howtocook_root / "tips"
 
     if not tips_dir.exists():
@@ -65,11 +65,13 @@ async def check_environment():
     return True
 
 
-async def ingest_tips():
-    """执行 Tips 入库"""
-    from app.rag.pipeline import RAGPipeline
+async def main():
+    """主入口"""
+    logger.info("🚀 CookAI Tips 入库测试")
+    logger.info("=" * 50)
 
-    howtocook_root = Path(__file__).resolve().parents[2] / "HowToCook"
+    # HowToCook 数据源路径（位于 gitproject 目录下）
+    howtocook_root = Path(__file__).resolve().parents[3] / "HowToCook"
     tips_dir = howtocook_root / "tips"
 
     logger.info("\n📥 开始入库 Tips...")
