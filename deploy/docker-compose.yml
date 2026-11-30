@@ -3,15 +3,16 @@ services:
     image: postgres:16
     container_name: cookAI-postgres
     environment:
-      POSTGRES_DB: ${DB_NAME:-insurance}
-      POSTGRES_USER: ${DB_USER:-insurance}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-insurance123}
+      POSTGRES_DB: ${DB_NAME:-postgres}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
     ports:
       - "${DB_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-insurance} -d ${DB_NAME:-insurance}"]
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 10s
       timeout: 5s
       retries: 10
