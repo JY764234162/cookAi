@@ -10,7 +10,7 @@ from langchain_text_splitters import (
     RecursiveCharacterTextSplitter,
 )
 from langchain_community.embeddings import DashScopeEmbeddings, OllamaEmbeddings
-from langchain_milvus import Milvus
+from langchain_milvus import Milvus, BM25BuiltInFunction
 from langchain_core.documents import Document
 from pymilvus import MilvusClient
 
@@ -155,23 +155,35 @@ class RAGPipeline:
         child_chunks: list[Document],
         collection_name: str = None
     ) -> str:
-        """将子块入库到 Milvus"""
+        """将子块入库到 Milvus（支持混合检索：稠密 + 稀疏向量）"""
         collection_name = collection_name or settings.rag.collection_name
         try:
             # Collection存在时，删除所有旧子块（因为菜谱可能会变化）
             if self.milvus_client.has_collection(collection_name):
-                self.milvus_client.delete(collection_name, f"")
+                try:
+                    self.milvus_client.delete(collection_name, f"")
+                except Exception:
+                    # 如果删除失败可能是因为 Collection 不存在或已为空，忽略
+                    pass
 
-            # 入库新子块
+            # 创建支持混合检索的 Vectorstore
+            # BM25BuiltInFunction: 稀疏向量检索（全文搜索）
+            # embedding: 稠密向量检索（语义搜索）
             vectorstore = Milvus.from_documents(
                 documents=child_chunks,
                 embedding=self.embeddings,
                 collection_name=collection_name,
-                connection_args={"uri": settings.rag.milvus_url}
+                builtin_function=BM25BuiltInFunction(
+                    analyzer_params={"type": "chinese"}
+                ),
+                vector_field=["dense", "sparse"],
+                connection_args={"uri": settings.rag.milvus_url},
+                auto_id=True,
             )
 
             logger.info(f"✅ 子块已入库到 Milvus collection: {collection_name}")
             logger.info(f"   子块总数：{len(child_chunks)}")
+            logger.info(f"   检索模式：混合（稠密向量 + 稀疏向量 BM25）")
             return collection_name
 
         except Exception as e:
