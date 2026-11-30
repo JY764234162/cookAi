@@ -82,9 +82,10 @@ class RAGPipeline:
     def ingest_to_milvus(
         self,
         documents: list[Document],
-        collection_name: str = "cooking_knowledge"
+        collection_name: str = None
     ) -> str:
         """将文档入库到 Milvus"""
+        collection_name = collection_name or settings.rag.collection_name
         try:
             # 使用 LangChain 的 Milvus 集成
             vectorstore = Milvus.from_documents(
@@ -106,9 +107,10 @@ class RAGPipeline:
         self,
         query: str,
         k: int = 5,
-        collection_name: str = "cooking_knowledge"
+        collection_name: str = None
     ) -> list[Document]:
         """从 Milvus 检索相关文档"""
+        collection_name = collection_name or settings.rag.collection_name
         try:
             vectorstore = Milvus(
                 embedding_function=self.embeddings,
@@ -133,9 +135,10 @@ class RAGPipeline:
 async def run_full_ingest(
     howtocook_dishes_dir: Path,
     howtocook_tips_dir: Path,
-    collection_name: str = "cooking_knowledge"
+    collection_name: str = None
 ):
     """完整的入库流程"""
+    collection_name = collection_name or settings.rag.collection_name
     pipeline = RAGPipeline()
 
     # 1. 加载菜品和技巧

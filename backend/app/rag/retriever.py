@@ -2,7 +2,7 @@
 RAG 检索器：供 Agent 调用的检索工具
 """
 from typing import Optional
-from langchain_ollama import OllamaEmbeddings
+from langchain_community.embeddings import DashScopeEmbeddings
 from langchain_milvus import Milvus
 from langchain_core.documents import Document
 
@@ -12,10 +12,10 @@ from app.core.config import settings
 class CookingRetriever:
     """烹饪 RAG 检索器"""
 
-    def __init__(self, collection_name: str = "cooking_knowledge"):
-        self.embeddings = OllamaEmbeddings(
-            model=settings.rag.embedding_model,
-            base_url=settings.rag.ollama_base_url
+    def __init__(self, collection_name: str = None):
+        collection_name = collection_name or settings.rag.collection_name
+        self.embeddings = DashScopeEmbeddings(
+            model=settings.rag.embedding_model
         )
         self.collection_name = collection_name
         self.vectorstore = Milvus(
