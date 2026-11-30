@@ -1,16 +1,21 @@
 """
-RAG 检索器：供 Agent 调用的检索工具
+RAG 检索器：供 Agent 调用的检索工具（子块 + 父块）
 """
 from typing import Optional
 from langchain_milvus import Milvus
 from langchain_core.documents import Document
 
 from app.core.config import settings
+from app.core.logging import get_logger
 from app.rag.pipeline import get_embeddings
+from app.rag.repository import RecipeChunkRepository, TipChunkRepository
+from app.infra.database import AsyncSessionFactory
+
+logger = get_logger(__name__)
 
 
 class CookingRetriever:
-    """烹饪 RAG 检索器"""
+    """烹饪 RAG 检索器（子块向量检索 + 父块完整内容）"""
 
     def __init__(self, collection_name: str = None):
         collection_name = collection_name or settings.rag.collection_name
@@ -51,7 +56,7 @@ class CookingRetriever:
             return filtered_docs[:k]
 
         except Exception as e:
-            print(f"❌ 检索失败: {e}")
+            logger.error(f"❌ 检索失败: {e}")
             return []
 
     async def retrieve_tips(
@@ -90,7 +95,7 @@ class CookingRetriever:
             return filtered_docs[:k]
 
         except Exception as e:
-            print(f"❌ 分类检索失败: {e}")
+            logger.error(f"❌ 分类检索失败: {e}")
             return []
 
     async def search_by_ingredients(
@@ -121,36 +126,39 @@ class CookingRetriever:
             return recipe_docs[:k]
 
         except Exception as e:
-            print(f"❌ 食材搜索失败: {e}")
+            logger.error(f"❌ 食材搜索失败: {e}")
             return []
 
     async def get_recipe_full_content(
         self,
         recipe_title: str
     ) -> Optional[str]:
-        """获取某个菜品的完整内容"""
+        """获取某个菜品的完整内容（从 PostgreSQL 父块）"""
         try:
-            docs = self.vectorstore.similarity_search(recipe_title, k=20)
-
-            # 找到标题匹配的文档，拼接它们的内容
-            recipe_chunks = [
-                doc for doc in docs
-                if doc.metadata.get("title") == recipe_title
-                and doc.metadata.get("source") == "recipe"
-            ]
-
-            if recipe_chunks:
-                # 按 chunk_index 排序，确保顺序正确
-                recipe_chunks.sort(
-                    key=lambda x: x.metadata.get("chunk_index", 0)
-                )
-                full_content = "\n".join([doc.page_content for doc in recipe_chunks])
-                return full_content
-
-            return None
+            async with AsyncSessionFactory() as session:
+                from app.rag.repository import RecipeChunkRepository
+                repository = RecipeChunkRepository(session)
+                parent = await repository.find_by_recipe_id(recipe_title)
+                return parent.content if parent else None
 
         except Exception as e:
-            print(f"❌ 获取完整内容失败: {e}")
+            logger.error(f"❌ 获取完整内容失败: {e}")
+            return None
+
+    async def get_tip_full_content(
+        self,
+        tip_title: str
+    ) -> Optional[str]:
+        """获取某个技巧的完整内容（从 PostgreSQL 父块）"""
+        try:
+            async with AsyncSessionFactory() as session:
+                from app.rag.repository import TipChunkRepository
+                repository = TipChunkRepository(session)
+                parent = await repository.find_by_tip_id(tip_title)
+                return parent.content if parent else None
+
+        except Exception as e:
+            logger.error(f"❌ 获取完整内容失败: {e}")
             return None
 
 
@@ -166,3 +174,4 @@ async def get_retriever() -> CookingRetriever:
         _retriever = CookingRetriever()
 
     return _retriever
+
