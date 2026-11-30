@@ -57,7 +57,9 @@ class RAGSettings(EnvSettings):
     """RAG相关配置"""
     milvus_host: str = Field(alias="MILVUS_HOST", default="127.0.0.1")
     milvus_port: int = Field(alias="MILVUS_PORT", default=19530)
+    embedding_provider: str = Field(alias="EMBEDDING_PROVIDER", default="dashscope")
     embedding_model: str = Field(alias="EMBEDDING_MODEL", default="qwen3.7-text-embedding-flash")
+    ollama_base_url: str = Field(alias="OLLAMA_BASE_URL", default="http://127.0.0.1:11434")
     dashscope_api_key: str = Field(alias="DASHSCOPE_API_KEY", default="")
     dashscope_base_url: str = Field(alias="DASHSCOPE_BASE_URL", default="https://dashscope.aliyuncs.com/api/v1")
     collection_name: str = Field(alias="MILVUS_COLLECTION_NAME", default="cooking_knowledge")
