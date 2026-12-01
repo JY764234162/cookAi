@@ -1,7 +1,7 @@
 /**
  * 聊天区：全宽消息流（AI 无气泡平铺）+ 底部居中大输入框
  */
-import { FC, useState, useRef, useEffect, useMemo } from 'react'
+import { FC, useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
 import { Button, Checkbox, Input, Spin, Tag, Tooltip, message } from 'antd'
 import {
   ArrowUpOutlined,
@@ -41,14 +41,84 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
   const [deleteMode, setDeleteMode] = useState(false)
   const [selectedPairs, setSelectedPairs] = useState<Set<string>>(new Set())
   const [deleting, setDeleting] = useState(false)
-  const { messages, loading, initializing, addMessage, updateMessage, setMessages, setLoading } =
-    useChatStore()
+  const {
+    messages,
+    loading,
+    initializing,
+    addMessage,
+    updateMessage,
+    setMessages,
+    setLoading,
+    hasMore,
+    loadingMore,
+    loadMoreMessages,
+    messageOffset,
+    adjustLoadedCount,
+    resetLoadedCount,
+    currentSessionId,
+  } = useChatStore()
   const messagesEndRef = useRef<HTMLDivElement>(null)
+  const messagesListRef = useRef<HTMLDivElement>(null)
+  const prevScrollHeightRef = useRef<number>(0)
+  // 向上分页加载期间保持视口位置（补偿消息插入和加载指示器的高度变化）
+  const preserveScrollRef = useRef(false)
+  // 会话初次加载标记：跳底用 instant（无动画），避免平滑滚动过程中误触发向上分页
+  const isFirstScrollRef = useRef(true)
 
-  // 自动滚动到底部
+  // 切换会话后重置：下次跳底重新用 instant
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages, loading])
+    isFirstScrollRef.current = true
+  }, [currentSessionId])
+
+  // 自动滚动到底部（向上分页加载时跳过，由位置保持逻辑接管）
+  useEffect(() => {
+    if (preserveScrollRef.current || prevScrollHeightRef.current > 0) return
+    if (initializing) return // 等会话历史加载完再跳底
+    if (isFirstScrollRef.current) {
+      // 会话初次加载：等一帧布局稳定后直接瞬移到底部（无动画，避免误触发向上分页）
+      isFirstScrollRef.current = false
+      requestAnimationFrame(() => {
+        const el = messagesListRef.current
+        if (el) el.scrollTop = el.scrollHeight
+      })
+    } else {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    }
+  }, [messages, loading, initializing])
+
+  // 向上滚动到上方 1/4 区域时提前加载更早一页历史（位置保持逻辑保证视口不跳动）
+  const handleScroll = () => {
+    const el = messagesListRef.current
+    if (!el) return
+    if (initializing) return // 会话恢复期间不响应
+    const maxScroll = el.scrollHeight - el.clientHeight
+    if (maxScroll > 0 && el.scrollTop < maxScroll / 4 && hasMore && !loadingMore && !loading) {
+      prevScrollHeightRef.current = el.scrollHeight
+      preserveScrollRef.current = true
+      loadMoreMessages()
+    }
+  }
+
+  // 加载期间保持视口位置：每次渲染后在绘制前补偿高度差
+  // （消息前插、加载指示器出现/消失都会改变 scrollHeight），用户看不到跳动
+  useLayoutEffect(() => {
+    const el = messagesListRef.current
+    if (!el || !preserveScrollRef.current) return
+    const diff = el.scrollHeight - prevScrollHeightRef.current
+    if (diff !== 0) {
+      el.scrollTop += diff
+      prevScrollHeightRef.current = el.scrollHeight
+    }
+  })
+
+  // 加载结束后退出保持状态。注意必须声明在自动滚动 effect 之后：
+  // 同一次提交中自动滚动 effect 先执行（此时标记仍有效而跳过滚动），这里再清除
+  useEffect(() => {
+    if (!loadingMore && preserveScrollRef.current) {
+      preserveScrollRef.current = false
+      prevScrollHeightRef.current = 0
+    }
+  }, [loadingMore])
 
   // 处理发送消息（流式）
   const handleSendMessage = async () => {
@@ -72,6 +142,8 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
       content: '',
       timestamp: new Date().toISOString(),
     })
+    // 新问答对（user + ai）将落库，计入已加载数
+    adjustLoadedCount(2)
 
     try {
       let fullContent = ''
@@ -110,6 +182,7 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
         content: reply,
         timestamp: new Date().toISOString(),
       })
+      adjustLoadedCount(1)
     } catch (error) {
       console.error('恢复中断失败:', error)
       message.error('操作失败，请重试')
@@ -143,11 +216,13 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
         content: '',
         timestamp: new Date().toISOString(),
       })
+      // 回溯后已加载数 = 窗口内保留的旧消息 + 新问答对
+      resetLoadedCount(index + 2)
 
       let fullContent = ''
       await cookAIService.rollbackStream(
         cookAIService.currentSessionId,
-        index,
+        messageOffset + index, // 全局索引（分页后窗口内索引需加偏移）
         newText,
         (chunk) => {
           fullContent += chunk
@@ -266,6 +341,8 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
               : m
           )
       )
+      // 实际删除的条数（marker 替换不占新位）同步到已加载计数
+      adjustLoadedCount(-removeIds.size)
       message.success(`已删除 ${chosen.length} 组问答`)
       exitDeleteMode()
     } catch (error) {
@@ -371,8 +448,18 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
   return (
     <div className={styles.chatBox}>
       {/* 消息流 */}
-      <div className={styles.messagesList}>
+      <div className={styles.messagesList} ref={messagesListRef} onScroll={handleScroll}>
         <div className={styles.messagesInner}>
+          {/* 向上分页加载指示 */}
+          {loadingMore && (
+            <div className={styles.loadingMore}>
+              <Spin indicator={<LoadingOutlined />} size="small" />
+              <span>加载更早的消息...</span>
+            </div>
+          )}
+          {!hasMore && messages.length >= 10 && !initializing && (
+            <div className={styles.noMore}>没有更早的消息了</div>
+          )}
           {initializing ? (
             /* 首次恢复会话中：显示加载态，避免空状态闪烁 */
             <div className={styles.initializing}>

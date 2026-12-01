@@ -42,6 +42,13 @@ interface ChatResponse {
   status: string
 }
 
+export interface HistoryPage {
+  messages: HistoryMessage[]
+  total: number
+  start: number // 本页首条在完整列表中的全局索引
+  has_more: boolean
+}
+
 class CookAIService {
   private client: AxiosInstance
   private sessionId: string
@@ -211,12 +218,16 @@ class CookAIService {
     return response.data
   }
 
-  /** 会话历史消息 */
-  async getMessages(sessionId: string): Promise<HistoryMessage[]> {
-    const response = await this.client.get<{ messages: HistoryMessage[] }>(
-      `/cook-chat/sessions/${sessionId}/messages`
+  /** 分页获取会话历史（从尾部往前：before 为已加载的历史条数） */
+  async getMessages(
+    sessionId: string,
+    opts: { limit?: number; before?: number } = {}
+  ): Promise<HistoryPage> {
+    const { data } = await this.client.get<HistoryPage>(
+      `/cook-chat/sessions/${sessionId}/messages`,
+      { params: { limit: opts.limit ?? 10, before: opts.before ?? 0 } }
     )
-    return response.data.messages
+    return data
   }
 
   /** 重命名会话 */
@@ -231,6 +242,32 @@ class CookAIService {
   /** 删除会话（含消息历史） */
   async deleteSession(sessionId: string): Promise<void> {
     await this.client.delete(`/cook-chat/sessions/${sessionId}`)
+  }
+
+  /**
+   * 断点续流：会话有正在进行的生成时，先收到已生成内容（首个 chunk 可能为空串，
+   * 作为"流活跃"信号），随后实时接续增量；流结束时 resolve。
+   * 无进行中的生成返回 false。
+   */
+  async resumeStream(sessionId: string, onChunk: (text: string) => void): Promise<boolean> {
+    const response = await fetch(`/api/cook-chat/sessions/${sessionId}/stream-resume`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.token ?? ''}` },
+    })
+
+    if (response.status === 204 || !response.ok || !response.body) {
+      return false
+    }
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      onChunk(decoder.decode(value, { stream: true }))
+    }
+    return true
   }
 
   // ============ 中断（Human-in-the-loop）============

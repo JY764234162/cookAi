@@ -7,7 +7,7 @@ import { MenuOutlined } from '@ant-design/icons'
 import { ChatBox } from '@/components/ChatBox'
 import { SessionList } from '@/components/SessionList'
 import { UserPanel } from '@/components/UserPanel'
-import { useChatStore, Message } from '@/hooks/useChatStore'
+import { useChatStore } from '@/hooks/useChatStore'
 import { cookAIService } from '@/services/cookAIService'
 import styles from '@/styles/ChatPage.module.css'
 
@@ -21,8 +21,8 @@ export const ChatPage: FC = () => {
     sessions,
     currentSessionId,
     setSessions,
-    setMessages,
     setInitializing,
+    loadSession,
   } = useChatStore()
 
   // 首次加载：按 URL > localStorage 解析出的 sessionId 恢复会话（期间 ChatBox 显示加载态）
@@ -32,17 +32,10 @@ export const ChatPage: FC = () => {
         const list = await cookAIService.getSessions()
         setSessions(list)
 
-        // 该会话已建档 → 恢复历史；否则保持空白新会话页
+        // 该会话已建档 → 恢复历史（若后台仍在生成会自动断点续流）；否则保持空白新会话页
         const target = list.find((s) => s.id === cookAIService.currentSessionId)
         if (target) {
-          const history = await cookAIService.getMessages(target.id)
-          const messages: Message[] = history.map((m, i) => ({
-            id: `hist-${target.id}-${i}`,
-            role: m.role,
-            content: m.content,
-            timestamp: target.updated_at,
-          }))
-          setMessages(messages)
+          await loadSession(target)
         }
       } catch (error) {
         console.error('恢复会话失败:', error)

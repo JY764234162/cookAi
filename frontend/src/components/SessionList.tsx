@@ -11,7 +11,7 @@ import {
   DeleteOutlined,
 } from '@ant-design/icons'
 import { cookAIService, SessionInfo } from '@/services/cookAIService'
-import { useChatStore, Message } from '@/hooks/useChatStore'
+import { useChatStore } from '@/hooks/useChatStore'
 import styles from '@/styles/SessionList.module.css'
 
 interface SessionListProps {
@@ -54,33 +54,13 @@ export const SessionList: FC<SessionListProps> = ({ onNavigate }) => {
   const {
     sessions,
     setSessions,
-    setMessages,
     clearMessages,
     currentSessionId,
     setCurrentSessionId,
+    loadSession,
   } = useChatStore()
   const [renaming, setRenaming] = useState<SessionInfo | null>(null)
   const [renameValue, setRenameValue] = useState('')
-
-  // 加载某会话的历史消息
-  const loadMessages = useCallback(
-    async (session: SessionInfo) => {
-      try {
-        const history = await cookAIService.getMessages(session.id)
-        const messages: Message[] = history.map((m, i) => ({
-          id: `hist-${session.id}-${i}`,
-          role: m.role,
-          content: m.content,
-          timestamp: session.updated_at,
-        }))
-        setMessages(messages)
-      } catch (error) {
-        console.error('加载历史消息失败:', error)
-        clearMessages()
-      }
-    },
-    [setMessages, clearMessages]
-  )
 
   const loadSessions = useCallback(async (): Promise<SessionInfo[]> => {
     try {
@@ -100,14 +80,14 @@ export const SessionList: FC<SessionListProps> = ({ onNavigate }) => {
     return () => clearInterval(interval)
   }, [loadSessions])
 
-  // 切换会话
+  // 切换会话（历史 + 断点续流）
   const handleSwitch = async (session: SessionInfo) => {
     if (session.id === currentSessionId) {
       onNavigate?.()
       return
     }
     setCurrentSessionId(session.id)
-    await loadMessages(session)
+    await loadSession(session)
     onNavigate?.()
   }
 

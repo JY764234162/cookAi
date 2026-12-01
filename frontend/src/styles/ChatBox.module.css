@@ -11,6 +11,9 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* 禁用浏览器原生滚动锚定：向上分页的位置补偿由 JS 手动处理，
+     否则原生锚定 + 手动补偿会双重叠加导致视口跳到底部 */
+  overflow-anchor: none;
 }
 
 .messagesInner {
@@ -205,6 +208,24 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* ===== 向上分页 ===== */
+.loadingMore {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 0;
+  color: #999;
+  font-size: 13px;
+}
+
+.noMore {
+  text-align: center;
+  padding: 4px 0 12px;
+  font-size: 12px;
+  color: #c8c4be;
 }
 
 /* ===== 删除占位标记 ===== */
