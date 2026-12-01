@@ -28,6 +28,50 @@ def _thread_id(user_id: UUID, session_id: str) -> str:
 # 删除标记消息：被删问答对的原位置留下的占位（content 为删除条数）
 DELETION_MARKER_NAME = "__deletion__"
 
+# 后台图执行任务引用（防止被 GC 回收）
+_background_tasks: set[asyncio.Task] = set()
+
+
+def _spawn(coro) -> None:
+    """启动独立后台任务：与 HTTP 连接解耦，客户端断开也继续执行"""
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
+class _ActiveStream:
+    """进行中的流式生成：buffer 累积已生成内容，支持多订阅者广播（断点续流）"""
+
+    def __init__(self):
+        self.buffer = ""
+        self.subscribers: list[asyncio.Queue] = []
+        self.done = False
+
+    def subscribe(self) -> asyncio.Queue:
+        """新订阅者：先补发已有内容（可能为空串，作为"流活跃"信号），完成后发 None"""
+        q: asyncio.Queue = asyncio.Queue()
+        q.put_nowait(self.buffer)
+        if self.done:
+            q.put_nowait(None)
+        else:
+            self.subscribers.append(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue) -> None:
+        if q in self.subscribers:
+            self.subscribers.remove(q)
+
+    def publish(self, chunk: str) -> None:
+        self.buffer += chunk
+        for q in self.subscribers:
+            q.put_nowait(chunk)
+
+    def finish(self) -> None:
+        self.done = True
+        for q in self.subscribers:
+            q.put_nowait(None)
+        self.subscribers.clear()
+
 
 class CookingChatService:
     """烹饪聊天服务"""
@@ -36,6 +80,7 @@ class CookingChatService:
         self.orchestrator = None
         self._checkpointer = None
         self._checkpointer_cm = None
+        self._active_streams: dict[str, _ActiveStream] = {}  # thread_id -> 进行中的生成
 
     async def initialize(self):
         """初始化 checkpointer（PG 存会话状态）和主 Agent"""
@@ -87,45 +132,82 @@ class CookingChatService:
             logger.error(f"聊天处理失败: {e}")
             return f"抱歉，我处理时出了问题: {str(e)}"
 
+    def _start_graph(self, inputs: dict, config: dict, user_id: UUID, user_message: str) -> _ActiveStream:
+        """启动图执行（独立后台任务 + 广播流）：与 HTTP 连接解耦，
+        客户端断开不影响执行，刷新后可通过 resume_stream 断点续流。"""
+        thread_key = config["configurable"]["thread_id"]
+        stream = _ActiveStream()
+        self._active_streams[thread_key] = stream
+
+        async def run_graph():
+            try:
+                yielded = False
+                async for event in self.orchestrator.astream_events(
+                    inputs, config=config, version="v2",
+                ):
+                    if event["event"] != "on_chat_model_stream":
+                        continue
+                    if "nostream" in event.get("tags", []):
+                        continue  # 意图分类等结构化输出不流给前端
+
+                    chunk = event["data"]["chunk"]
+                    if chunk.content:
+                        yielded = True
+                        stream.publish(chunk.content)
+
+                # fallback 等不经过 LLM 的节点没有流事件，结束后补发最终消息
+                # 注意查 thread 最新 state（rollback 传入的是带 checkpoint_id 的旧快照 config）
+                if not yielded:
+                    thread_config = {"configurable": {"thread_id": thread_key}}
+                    snapshot = await self.orchestrator.aget_state(thread_config)
+                    messages = snapshot.values.get("messages", []) if snapshot.values else []
+                    if messages and isinstance(messages[-1], AIMessage):
+                        stream.publish(messages[-1].content)
+
+            except Exception as e:
+                logger.error(f"图执行失败: {e}")
+                stream.publish(f"抱歉，我处理时出了问题: {str(e)}")
+            finally:
+                stream.finish()
+                self._active_streams.pop(thread_key, None)
+                if stream.buffer:
+                    _spawn(extract_and_save(user_id, user_message, stream.buffer))
+
+        _spawn(run_graph())
+        return stream
+
+    async def _consume(self, stream: _ActiveStream):
+        """消费广播流：补发存量 + 实时增量；消费者断开时退订（不影响生成）"""
+        q = stream.subscribe()
+        try:
+            while True:
+                item = await q.get()
+                if item is None:
+                    break
+                yield item
+        finally:
+            stream.unsubscribe(q)
+
+    async def resume_stream(self, user_id: UUID, session_id: str):
+        """断点续流：会话有正在进行的生成时返回消费生成器，否则 None"""
+        thread_key = _thread_id(user_id, session_id)
+        stream = self._active_streams.get(thread_key)
+        if stream is None:
+            return None
+        return self._consume(stream)
+
     async def chat_stream(self, user_message: str, user_id: UUID, session_id: str):
         """流式处理：逐 token yield LLM 输出（意图分类等内部调用带 nostream 标签，不转发）"""
         try:
             await self._touch_session(user_id, session_id, user_message)
             config = {"configurable": {"thread_id": _thread_id(user_id, session_id)}}
-
-            full_reply = ""
-            yielded = False
-            async for event in self.orchestrator.astream_events(
-                {
-                    "messages": [HumanMessage(content=user_message)],
-                    "user_id": str(user_id),
-                },
-                config=config,
-                version="v2",
-            ):
-                if event["event"] != "on_chat_model_stream":
-                    continue
-                if "nostream" in event.get("tags", []):
-                    continue  # 意图分类等结构化输出不流给前端
-
-                chunk = event["data"]["chunk"]
-                if chunk.content:
-                    yielded = True
-                    full_reply += chunk.content
-                    yield chunk.content
-
-            # fallback 等不经过 LLM 的节点没有流事件，结束后补发最终消息
-            if not yielded:
-                snapshot = await self.orchestrator.aget_state(config)
-                messages = snapshot.values.get("messages", []) if snapshot.values else []
-                if messages and isinstance(messages[-1], AIMessage):
-                    full_reply = messages[-1].content
-                    yield full_reply
-
-            # 后台异步提取长期记忆，不阻塞响应
-            if full_reply:
-                asyncio.create_task(extract_and_save(user_id, user_message, full_reply))
-
+            inputs = {
+                "messages": [HumanMessage(content=user_message)],
+                "user_id": str(user_id),
+            }
+            stream = self._start_graph(inputs, config, user_id, user_message)
+            async for chunk in self._consume(stream):
+                yield chunk
         except Exception as e:
             logger.error(f"流式聊天失败: {e}")
             yield f"抱歉，我处理时出了问题: {str(e)}"
@@ -164,39 +246,14 @@ class CookingChatService:
 
     async def rollback_stream(self, user_id: UUID, session_id: str, target_config: dict, new_message: str):
         """从旧 checkpoint 分叉，以 new_message 流式重跑（原历史保留，thread 指向新分支）"""
-        full_reply = ""
-        yielded = False
-
-        async for event in self.orchestrator.astream_events(
-            {
-                "messages": [HumanMessage(content=new_message)],
-                "user_id": str(user_id),
-            },
-            config=target_config,
-            version="v2",
-        ):
-            if event["event"] != "on_chat_model_stream":
-                continue
-            if "nostream" in event.get("tags", []):
-                continue
-
-            chunk = event["data"]["chunk"]
-            if chunk.content:
-                yielded = True
-                full_reply += chunk.content
-                yield chunk.content
-
-        # fallback 等无 LLM 节点：补发最终消息
+        inputs = {
+            "messages": [HumanMessage(content=new_message)],
+            "user_id": str(user_id),
+        }
         config = {"configurable": {"thread_id": _thread_id(user_id, session_id)}}
-        if not yielded:
-            snapshot = await self.orchestrator.aget_state(config)
-            messages = snapshot.values.get("messages", []) if snapshot.values else []
-            if messages and isinstance(messages[-1], AIMessage):
-                full_reply = messages[-1].content
-                yield full_reply
-
-        if full_reply:
-            asyncio.create_task(extract_and_save(user_id, new_message, full_reply))
+        stream = self._start_graph(inputs, target_config, user_id, new_message)
+        async for chunk in self._consume(stream):
+            yield chunk
 
     async def delete_messages(
         self,
@@ -285,27 +342,51 @@ class CookingChatService:
             )
             return list(result.scalars().all())
 
-    async def get_messages(self, user_id: UUID, session_id: str) -> list[dict] | None:
-        """获取会话历史消息；会话不属于该用户返回 None"""
+    async def get_messages(
+        self,
+        user_id: UUID,
+        session_id: str,
+        limit: int = 10,
+        before: int = 0,
+    ) -> dict | None:
+        """分页获取会话历史（从尾部往前翻页）
+
+        Args:
+            limit: 每页条数
+            before: 从末尾跳过的条数（已加载的历史条数）
+
+        Returns:
+            {messages, total, start, has_more}；会话不属于该用户返回 None
+        """
         if not await self._owns_session(user_id, session_id):
             return None
 
         config = {"configurable": {"thread_id": _thread_id(user_id, session_id)}}
         snapshot = await self.orchestrator.aget_state(config)
-
         messages = snapshot.values.get("messages", []) if snapshot and snapshot.values else []
-        return [
-            {
-                "role": (
-                    "marker"
-                    if getattr(m, "name", None) == DELETION_MARKER_NAME
-                    else ("user" if isinstance(m, HumanMessage) else "assistant")
-                ),
-                "content": m.content,
-            }
-            for m in messages
-            if isinstance(m, (HumanMessage, AIMessage))
-        ]
+
+        total = len(messages)
+        end = max(0, total - before)
+        start = max(0, end - limit)
+        page = messages[start:end]
+
+        return {
+            "messages": [
+                {
+                    "role": (
+                        "marker"
+                        if getattr(m, "name", None) == DELETION_MARKER_NAME
+                        else ("user" if isinstance(m, HumanMessage) else "assistant")
+                    ),
+                    "content": m.content,
+                }
+                for m in page
+                if isinstance(m, (HumanMessage, AIMessage))
+            ],
+            "total": total,
+            "start": start,  # 本页首条在完整列表中的全局索引
+            "has_more": start > 0,
+        }
 
     async def rename_session(self, user_id: UUID, session_id: str, title: str) -> bool:
         """重命名会话（校验归属）"""

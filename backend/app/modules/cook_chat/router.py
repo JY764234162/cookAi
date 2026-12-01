@@ -1,7 +1,7 @@
 """
 烹饪聊天 API 路由（全部需登录，按用户隔离）
 """
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -90,6 +90,20 @@ async def stream_message(
 async def health_check() -> dict:
     """健康检查（无需登录）"""
     return {"status": "healthy", "service": "cook-chat"}
+
+
+@router.post("/sessions/{session_id}/stream-resume")
+async def stream_resume(
+    session_id: str,
+    user: User = Depends(get_current_user),
+):
+    """断点续流：会话有正在进行的生成时，先补发已生成内容再实时接续；否则 204"""
+    service = await get_chat_service()
+    gen = await service.resume_stream(user.id, session_id)
+    if gen is None:
+        return Response(status_code=204)
+
+    return StreamingResponse(gen, media_type="text/plain; charset=utf-8")
 
 
 # ============ 中断（Human-in-the-loop）============
@@ -221,14 +235,16 @@ async def list_sessions(user: User = Depends(get_current_user)) -> list[SessionI
 @router.get("/sessions/{session_id}/messages")
 async def get_session_messages(
     session_id: str,
+    limit: int = 10,
+    before: int = 0,
     user: User = Depends(get_current_user),
 ) -> dict:
-    """获取会话历史消息（校验归属）"""
+    """分页获取会话历史（从尾部往前：limit 每页条数，before 从末尾跳过的条数）"""
     service = await get_chat_service()
-    messages = await service.get_messages(user.id, session_id)
-    if messages is None:
+    result = await service.get_messages(user.id, session_id, limit=limit, before=before)
+    if result is None:
         raise HTTPException(status_code=404, detail="会话不存在")
-    return {"session_id": session_id, "messages": messages}
+    return {"session_id": session_id, **result}
 
 
 @router.patch("/sessions/{session_id}")
