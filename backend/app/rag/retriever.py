@@ -1,8 +1,12 @@
 """
-RAG 检索器：混合召回（稠密 + 稀疏向量）+ Rerank
+RAG 检索器：混合召回（稠密 + 稀疏向量）+ 可配置 Rerank（Milvus 服务端 / Ollama 本地）
 参考 hm-insurance 的实现
 """
+import asyncio
+import re
 from typing import Optional
+
+import httpx
 from langchain_milvus import Milvus, BM25BuiltInFunction
 from langchain_core.documents import Document
 from pymilvus import Function, FunctionType
@@ -17,7 +21,7 @@ logger = get_logger(__name__)
 
 
 def create_rerank_function(query: str) -> Function:
-    """创建 DashScope Rerank 函数"""
+    """创建 DashScope Rerank 函数（Milvus 服务端执行）"""
     return Function(
         name="dashscope_semantic_ranker",
         input_field_names=["text"],
@@ -25,7 +29,7 @@ def create_rerank_function(query: str) -> Function:
         params={
             "reranker": "model",
             "provider": "ali",
-            "model_name": "qwen3.7-text-rerank",
+            "model_name": settings.rag.rerank_model,
             "queries": [query],
             "max_client_batch_size": 10,
         },
@@ -52,6 +56,79 @@ class CookingRetriever:
             auto_id=True,
         )
 
+    # ============ 核心检索（含可配置 Rerank） ============
+
+    async def _hybrid_retrieve(
+        self,
+        query: str,
+        k: int,
+        fetch_k: int,
+        use_rerank: bool,
+    ) -> list[Document]:
+        """混合检索统一入口，按 RERANK_PROVIDER 走不同重排路径"""
+        provider = settings.rag.rerank_provider.lower()
+
+        # milvus 模式：重排下推给 Milvus 服务端；ollama 模式：先取回候选再本地打分
+        milvus_rerank = use_rerank and provider == "milvus"
+        ollama_rerank = use_rerank and provider == "ollama"
+
+        reranker = create_rerank_function(query) if milvus_rerank else None
+        search_k = fetch_k if ollama_rerank else k
+
+        docs = await self.vectorstore.asimilarity_search(
+            query,
+            k=search_k,
+            fetch_k=fetch_k,
+            reranker=reranker,
+        )
+
+        if ollama_rerank and docs:
+            docs = await self._ollama_rerank(query, docs, k)
+
+        return docs[:k]
+
+    async def _ollama_rerank(
+        self,
+        query: str,
+        docs: list[Document],
+        k: int,
+    ) -> list[Document]:
+        """用本地 Ollama LLM 对候选文档打分重排（0-10 分，并发 4）"""
+        semaphore = asyncio.Semaphore(4)
+
+        async def score(client: httpx.AsyncClient, doc: Document) -> float:
+            prompt = (
+                "评估文档与查询的相关程度，只输出一个 0-10 的数字，不要输出其他内容。\n\n"
+                f"查询：{query}\n\n文档：{doc.page_content[:500]}\n\n相关性得分："
+            )
+            async with semaphore:
+                try:
+                    resp = await client.post(
+                        f"{settings.rag.ollama_base_url}/api/generate",
+                        json={
+                            "model": settings.rag.rerank_model,
+                            "prompt": prompt,
+                            "stream": False,
+                            "options": {"temperature": 0, "num_predict": 8},
+                        },
+                        timeout=30,
+                    )
+                    text = resp.json().get("response", "")
+                    match = re.search(r"\d+(?:\.\d+)?", text)
+                    return float(match.group()) if match else 0.0
+                except Exception as e:
+                    logger.warning(f"Ollama rerank 打分失败: {e}")
+                    return 0.0
+
+        async with httpx.AsyncClient() as client:
+            scores = await asyncio.gather(*(score(client, doc) for doc in docs))
+
+        ranked = sorted(zip(docs, scores), key=lambda pair: pair[1], reverse=True)
+        logger.info(f"✅ Ollama rerank 完成（{settings.rag.rerank_model}），top 分数: {[s for _, s in ranked[:k]]}")
+        return [doc for doc, _ in ranked[:k]]
+
+    # ============ 业务检索 ============
+
     async def retrieve_recipes(
         self,
         query: str,
@@ -59,37 +136,11 @@ class CookingRetriever:
         fetch_k: int = 20,
         use_rerank: bool = True
     ) -> list[Document]:
-        """
-        混合检索菜品（稠密 + 稀疏）+ Rerank
-
-        Args:
-            query: 查询词
-            k: 返回结果数量
-            fetch_k: 初筛返回的文档数量
-            use_rerank: 是否使用 Rerank 重排序
-
-        Returns:
-            排序后的相关菜品文档
-        """
+        """混合检索菜品（稠密 + 稀疏）+ Rerank"""
         try:
-            # 混合检索 + rerank
-            reranker = create_rerank_function(query) if use_rerank else None
-
-            docs = await self.vectorstore.asimilarity_search(
-                query,
-                k=k,
-                fetch_k=fetch_k,
-                reranker=reranker
-            )
-
+            docs = await self._hybrid_retrieve(query, k, fetch_k, use_rerank)
             # 过滤只返回菜品
-            recipe_docs = [
-                doc for doc in docs
-                if doc.metadata.get("source") == "recipe"
-            ]
-
-            return recipe_docs[:k]
-
+            return [d for d in docs if d.metadata.get("source") == "recipe"][:k]
         except Exception as e:
             logger.error(f"❌ 菜品检索失败: {e}")
             return []
@@ -103,23 +154,8 @@ class CookingRetriever:
     ) -> list[Document]:
         """混合检索技巧"""
         try:
-            reranker = create_rerank_function(query) if use_rerank else None
-
-            docs = await self.vectorstore.asimilarity_search(
-                query,
-                k=k,
-                fetch_k=fetch_k,
-                reranker=reranker
-            )
-
-            # 过滤只返回技巧
-            tip_docs = [
-                doc for doc in docs
-                if doc.metadata.get("source") == "tip"
-            ]
-
-            return tip_docs[:k]
-
+            docs = await self._hybrid_retrieve(query, k, fetch_k, use_rerank)
+            return [d for d in docs if d.metadata.get("source") == "tip"][:k]
         except Exception as e:
             logger.error(f"❌ 技巧检索失败: {e}")
             return []
@@ -131,35 +167,10 @@ class CookingRetriever:
         fetch_k: int = 30,
         use_rerank: bool = True
     ) -> list[Document]:
-        """
-        按分类检索（混合召回）
-
-        Args:
-            category: 分类名称
-            k: 返回结果数量
-            fetch_k: 初筛返回的文档数量
-            use_rerank: 是否使用 Rerank
-
-        Returns:
-            该分类下的文档
-        """
+        """按分类检索（混合召回）"""
         try:
-            reranker = create_rerank_function(category) if use_rerank else None
-
-            docs = await self.vectorstore.asimilarity_search(
-                category,
-                k=k,
-                fetch_k=fetch_k,
-                reranker=reranker
-            )
-
-            filtered_docs = [
-                doc for doc in docs
-                if doc.metadata.get("category") == category
-            ]
-
-            return filtered_docs[:k]
-
+            docs = await self._hybrid_retrieve(category, k, fetch_k, use_rerank)
+            return [d for d in docs if d.metadata.get("category") == category][:k]
         except Exception as e:
             logger.error(f"❌ 分类检索失败: {e}")
             return []
@@ -171,37 +182,11 @@ class CookingRetriever:
         fetch_k: int = 30,
         use_rerank: bool = True
     ) -> list[Document]:
-        """
-        根据食材搜索菜品（混合召回）
-
-        Args:
-            ingredients: 食材列表
-            k: 返回结果数量
-            fetch_k: 初筛返回的文档数量
-            use_rerank: 是否使用 Rerank
-
-        Returns:
-            包含这些食材的菜品
-        """
+        """根据食材搜索菜品（混合召回）"""
         try:
             query = " ".join(ingredients)
-            reranker = create_rerank_function(query) if use_rerank else None
-
-            docs = await self.vectorstore.asimilarity_search(
-                query,
-                k=k,
-                fetch_k=fetch_k,
-                reranker=reranker
-            )
-
-            # 过滤只返回菜品
-            recipe_docs = [
-                doc for doc in docs
-                if doc.metadata.get("source") == "recipe"
-            ]
-
-            return recipe_docs[:k]
-
+            docs = await self._hybrid_retrieve(query, k, fetch_k, use_rerank)
+            return [d for d in docs if d.metadata.get("source") == "recipe"][:k]
         except Exception as e:
             logger.error(f"❌ 食材搜索失败: {e}")
             return []
@@ -243,33 +228,15 @@ class CookingRetriever:
         fetch_k: int = 20,
         use_rerank: bool = True
     ) -> tuple[list[Document], dict]:
-        """
-        混合检索（稠密 + 稀疏 + Rerank）并返回统计信息
-
-        Args:
-            query: 查询词
-            k: 返回结果数量
-            fetch_k: 初筛返回的文档数量
-            use_rerank: 是否使用 Rerank
-
-        Returns:
-            (检索结果, 统计信息)
-        """
+        """混合检索（稠密 + 稀疏 + Rerank）并返回统计信息"""
         try:
-            reranker = create_rerank_function(query) if use_rerank else None
-
-            docs = await self.vectorstore.asimilarity_search(
-                query,
-                k=k,
-                fetch_k=fetch_k,
-                reranker=reranker
-            )
+            docs = await self._hybrid_retrieve(query, k, fetch_k, use_rerank)
 
             stats = {
                 "total_retrieved": len(docs),
                 "recipes": len([d for d in docs if d.metadata.get("source") == "recipe"]),
                 "tips": len([d for d in docs if d.metadata.get("source") == "tip"]),
-                "rerank_used": use_rerank,
+                "rerank_provider": settings.rag.rerank_provider if use_rerank else "off",
             }
 
             logger.info(f"✅ 混合检索完成: {stats}")
