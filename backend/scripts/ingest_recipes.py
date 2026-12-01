@@ -1,5 +1,5 @@
 """
-菜品和技巧知识库入库脚本
+菜品知识库入库脚本
 
 使用方法：
     python scripts/ingest_recipes.py
@@ -11,65 +11,91 @@ from pathlib import Path
 # 添加项目根目录到 Python 路径
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.rag import run_full_ingest
+from app.rag import RAGPipeline
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
 
 async def main():
-    """执行入库流程：父块 → PostgreSQL，子块 → Milvus"""
-    # HowToCook 数据源路径
-    howtocook_root = Path(__file__).resolve().parents[3] / "HowToCook"
-    dishes_dir = howtocook_root / "dishes"
-    tips_dir = howtocook_root / "tips"
+    """执行入库流程：从 backend/dishes 读取菜品"""
+    # 数据源路径
+    backend_root = Path(__file__).resolve().parents[1]
+    dishes_dir = backend_root / "dishes"
 
     # 验证路径是否存在
     if not dishes_dir.exists():
         logger.error(f"❌ 菜品目录不存在: {dishes_dir}")
-        return
-
-    if not tips_dir.exists():
-        logger.error(f"❌ 技巧目录不存在: {tips_dir}")
-        return
+        return False
 
     logger.info(f"📂 数据源路径:")
     logger.info(f"   菜品: {dishes_dir}")
-    logger.info(f"   技巧: {tips_dir}")
 
     try:
-        # 执行入库
-        pipeline, collection_name = await run_full_ingest(
-            dishes_dir,
-            tips_dir,
+        pipeline = RAGPipeline()
+
+        # 1. 加载菜品
+        logger.info("\n1️⃣ 加载菜品文件...")
+        recipe_parents, recipe_children = pipeline.load_recipes(dishes_dir)
+
+        if not recipe_children:
+            logger.error("❌ 没有加载到菜品文件")
+            return False
+
+        logger.info(f"✅ 加载成功")
+        logger.info(f"   父块数（完整菜品）：{len(recipe_parents)}")
+        logger.info(f"   子块数（切分片段）：{len(recipe_children)}")
+
+        # 2. 子块入库 Milvus
+        logger.info("\n2️⃣ 入库子块到 Milvus...")
+        collection_name = pipeline.save_child_chunks(
+            recipe_children,
             collection_name="cooking_knowledge"
         )
 
-        # 验证入库成功
-        logger.info("\n🧪 验证入库效果...")
+        # 3. 父块入库 PostgreSQL
+        logger.info("\n3️⃣ 入库父块到 PostgreSQL...")
+        await pipeline.save_recipe_parents(recipe_parents)
+
+        # 4. 验证检索
+        logger.info("\n4️⃣ 验证检索效果...")
         test_queries = [
             "红烧肉的做法",
-            "怎样快速做饭",
-            "食材替代",
-            "怎样切菜"
+            "清蒸鱼",
+            "炒青菜",
+            "馄饨汤"
         ]
 
         for query in test_queries:
-            docs = pipeline.retrieve(query, k=3)
+            docs = pipeline.retrieve(
+                query,
+                k=3,
+                collection_name=collection_name
+            )
             logger.info(f"\n   查询: '{query}'")
             logger.info(f"   找到 {len(docs)} 个相关文档")
             if docs:
-                logger.info(f"   - {docs[0].metadata.get('recipe_title') or docs[0].metadata.get('tip_title')} "
-                            f"({docs[0].metadata.get('source')})")
+                metadata = docs[0].metadata
+                logger.info(f"   TOP 1: {metadata.get('recipe_title')}")
+                logger.info(f"           分类: {metadata.get('category')}")
+                logger.info(f"           预览: {docs[0].page_content[:100]}...")
 
-        logger.info("\n✅ 入库完成！")
+        logger.info(f"\n{'=' * 50}")
+        logger.info(f"✅ 菜品入库测试完成！")
+        logger.info(f"   Collection: {collection_name}")
+        logger.info(f"   子块总数: {len(recipe_children)}")
+        logger.info(f"   父块总数: {len(recipe_parents)}")
+
+        return True
 
     except Exception as e:
-        logger.error(f"❌ 入库失败: {e}")
+        logger.error(f"\n❌ 入库失败: {e}")
         import traceback
         traceback.print_exc()
+        return False
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    success = asyncio.run(main())
+    sys.exit(0 if success else 1)
 

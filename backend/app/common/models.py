@@ -9,6 +9,11 @@ from datetime import datetime
 Base = declarative_base()
 
 
+class CreateAtMixin:
+    """创建时间 Mixin"""
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 class TimestampMixin:
     """时间戳 Mixin"""
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
