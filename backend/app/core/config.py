@@ -49,6 +49,11 @@ class LLMSettings(EnvSettings):
     api_key: str = Field(alias="DEEPSEEK_API_KEY")
     chat_model: str = Field(alias="CHAT_MODEL", default="deepseek-v4-flash")
 
+class JWTSettings(EnvSettings):
+    """JWT 认证配置"""
+    secret_key: str = Field(alias="JWT_SECRET_KEY", default="cookai-dev-secret-change-in-production")
+    expire_days: int = Field(alias="JWT_EXPIRE_DAYS", default=7)
+
 class LoggingSettings(EnvSettings):
     """日志相关配置"""
     level: str = Field(alias="LOGGING_LEVEL", default="INFO")
@@ -63,6 +68,9 @@ class RAGSettings(EnvSettings):
     dashscope_api_key: str = Field(alias="DASHSCOPE_API_KEY", default="")
     dashscope_base_url: str = Field(alias="DASHSCOPE_BASE_URL", default="https://dashscope.aliyuncs.com/api/v1")
     collection_name: str = Field(alias="MILVUS_COLLECTION_NAME", default="cooking_knowledge")
+    # Rerank：milvus（服务端 DashScope）/ ollama（本地 LLM 打分）/ none（关闭）
+    rerank_provider: str = Field(alias="RERANK_PROVIDER", default="milvus")
+    rerank_model: str = Field(alias="RERANK_MODEL", default="qwen3.7-text-rerank")
 
     @computed_field
     @property
@@ -79,6 +87,7 @@ class Settings:
             cls._instance.app = AppSettings()
             cls._instance.database = DatabaseSettings()
             cls._instance.llm = LLMSettings()
+            cls._instance.jwt = JWTSettings()
             cls._instance.logging = LoggingSettings()
             cls._instance.rag = RAGSettings()
         return cls._instance

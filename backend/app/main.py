@@ -9,6 +9,8 @@ from app.core.config import settings
 from app.core.logging import get_logger
 from app.infra.database import init_db, close_db
 from app.modules.cook_chat.router import router as cook_chat_router
+from app.modules.auth.router import router as auth_router
+from app.modules.memory.router import router as memory_router
 from app.rag import RAGPipeline
 
 logger = get_logger(__name__)
@@ -44,6 +46,9 @@ async def lifespan(app: FastAPI):
 
     # 关闭事件
     logger.info("🛑 应用关闭中...")
+    from app.modules.cook_chat.service import get_chat_service
+    service = await get_chat_service()
+    await service.close()
     await close_db()
     logger.info("✅ 应用已关闭")
 
@@ -67,7 +72,9 @@ def create_app() -> FastAPI:
     )
 
     # 包含路由
+    app.include_router(auth_router)
     app.include_router(cook_chat_router)
+    app.include_router(memory_router)
 
     # 根路由
     @app.get("/")
