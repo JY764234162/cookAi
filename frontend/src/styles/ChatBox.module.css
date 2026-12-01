@@ -160,10 +160,157 @@
   gap: 8px;
 }
 
-.editHint {
+/* ===== 消息原地编辑态 ===== */
+.editBox {
+  background: white;
+  border: 1.5px solid #f97316;
+  border-radius: 16px 16px 4px 16px;
+  padding: 8px 8px 8px 14px;
+  max-width: 70%;
+  min-width: 300px;
+  box-shadow: 0 4px 16px rgba(249, 115, 22, 0.12);
+  animation: editIn 0.18s ease-out;
+}
+
+@keyframes editIn {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.editBox :global(.ant-input) {
+  font-size: 15px;
+  padding: 4px 0;
+  resize: none;
+}
+
+.editActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid #f5f0ea;
+}
+
+.editHintInline {
+  flex: 1;
+  font-size: 11px;
+  color: #c0a689;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ===== 删除占位标记 ===== */
+.deletionMarker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.deletionMarker span {
   font-size: 12px;
-  color: #999;
-  margin-bottom: 10px;
+  color: #b8b4ae;
+  background: #f0ede9;
+  border-radius: 999px;
+  padding: 4px 14px;
+}
+
+/* ===== 删除模式 ===== */
+.pairRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 8px;
+  margin: 0 -8px;
+  border-radius: 10px;
+  transition: background 0.15s;
+}
+
+.pairRow:hover {
+  background: rgba(0, 0, 0, 0.03);
+}
+
+.pairRow :global(.ant-checkbox-wrapper) {
+  margin-top: 4px;
+}
+
+.pairContent {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* ===== 删除模式确认操作区（替换输入框位置） ===== */
+.deleteConfirmBox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #fff7ed;
+  border: 1px solid #ffd591;
+  border-radius: 20px;
+  padding: 12px 12px 12px 18px;
+  box-shadow: 0 2px 12px rgba(250, 140, 22, 0.08);
+  animation: slideUp 0.2s ease-out;
+}
+
+@keyframes slideUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.deleteConfirmInfo {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.deleteConfirmIcon {
+  font-size: 20px;
+  color: #fa8c16;
+  flex-shrink: 0;
+}
+
+.deleteConfirmText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.deleteConfirmTitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: #ad4e00;
+}
+
+.deleteConfirmHint {
+  font-size: 12px;
+  color: #c98a3d;
+}
+
+.deleteConfirmActions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .userBubble {
@@ -416,6 +563,12 @@
     font-size: 14px;
   }
 
+  .editBox {
+    max-width: 88%;
+    min-width: 0;
+    width: 88%;
+  }
+
   .markdown {
     font-size: 14px;
   }
@@ -432,6 +585,15 @@
   .inputBox {
     border-radius: 16px;
     padding: 8px 8px 8px 14px;
+  }
+
+  .deleteConfirmBox {
+    border-radius: 16px;
+    padding: 10px 10px 10px 14px;
+  }
+
+  .deleteConfirmHint {
+    display: none;
   }
 
   .emptyState {

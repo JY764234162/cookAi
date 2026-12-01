@@ -33,7 +33,7 @@ export interface SessionInfo {
 }
 
 export interface HistoryMessage {
-  role: 'user' | 'assistant'
+  role: 'user' | 'assistant' | 'marker'
   content: string
 }
 
@@ -254,13 +254,46 @@ class CookAIService {
 
   // ============ 时光回溯 ============
 
-  /** 编辑第 messageIndex 条消息并从该 checkpoint 分叉重跑 */
-  async rollback(sessionId: string, messageIndex: number, newMessage: string): Promise<string> {
-    const { data } = await this.client.post<ChatResponse>(
-      `/cook-chat/sessions/${sessionId}/rollback`,
-      { message_index: messageIndex, new_message: newMessage }
+  /** 按问答对删除消息（删除单位必须是完整问答对） */
+  async deleteMessages(
+    sessionId: string,
+    pairs: { user_content: string | null; assistant_content: string | null }[]
+  ): Promise<number> {
+    const { data } = await this.client.post<{ removed: number }>(
+      `/cook-chat/sessions/${sessionId}/delete-messages`,
+      { pairs }
     )
-    return data.reply
+    return data.removed
+  }
+
+  /** 编辑第 messageIndex 条消息并从该 checkpoint 分叉流式重跑 */
+  async rollbackStream(
+    sessionId: string,
+    messageIndex: number,
+    newMessage: string,
+    onChunk: (text: string) => void
+  ): Promise<void> {
+    const response = await fetch(`/api/cook-chat/sessions/${sessionId}/rollback/stream`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.token ?? ''}`,
+      },
+      body: JSON.stringify({ message_index: messageIndex, new_message: newMessage }),
+    })
+
+    if (!response.ok || !response.body) {
+      throw new Error(`回溯请求失败: ${response.status}`)
+    }
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      onChunk(decoder.decode(value, { stream: true }))
+    }
   }
 
   // ============ 长期记忆 ============

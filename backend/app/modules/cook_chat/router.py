@@ -126,29 +126,64 @@ async def resume_message(
 # ============ 时光回溯 ============
 
 
+class MessagePair(BaseModel):
+    """问答对（删除单位；落单消息只填其一）"""
+    user_content: str | None = None
+    assistant_content: str | None = None
+
+
+class DeleteMessagesRequest(BaseModel):
+    """按问答对批量删除消息"""
+    pairs: list[MessagePair]
+
+
+@router.post("/sessions/{session_id}/delete-messages")
+async def delete_messages(
+    session_id: str,
+    request: DeleteMessagesRequest,
+    user: User = Depends(get_current_user),
+) -> dict:
+    """按问答对删除消息（一次必须是完整问答对）"""
+    service = await get_chat_service()
+    removed = await service.delete_messages(
+        user.id, session_id, [p.model_dump() for p in request.pairs]
+    )
+    return {"status": "success", "removed": removed}
+
+
 class RollbackRequest(BaseModel):
     """回溯请求：回到第 message_index 条消息前，以 new_message 重新对话"""
     message_index: int
     new_message: str
 
 
-@router.post("/sessions/{session_id}/rollback", response_model=ChatResponse)
-async def rollback_session(
+@router.post("/sessions/{session_id}/rollback/stream")
+async def rollback_session_stream(
     session_id: str,
     request: RollbackRequest,
     user: User = Depends(get_current_user),
-) -> ChatResponse:
-    """编辑历史消息并从该 checkpoint 分叉重跑"""
+):
+    """编辑历史消息并从该 checkpoint 分叉流式重跑（裸文本流）"""
     if not request.new_message.strip():
         raise HTTPException(status_code=400, detail="消息不能为空")
 
     service = await get_chat_service()
-    reply = await service.rollback(
-        user.id, session_id, request.message_index, request.new_message.strip()
+    target_config = await service.find_rollback_config(
+        user.id, session_id, request.message_index
     )
-    if reply is None:
+    if target_config is None:
         raise HTTPException(status_code=404, detail="找不到对应的对话节点")
-    return ChatResponse(reply=reply, status="success")
+
+    async def stream_generator():
+        async for chunk in service.rollback_stream(
+            user.id, session_id, target_config, request.new_message.strip()
+        ):
+            yield chunk
+
+    return StreamingResponse(
+        stream_generator(),
+        media_type="text/plain; charset=utf-8",
+    )
 
 
 # ============ 会话管理 ============

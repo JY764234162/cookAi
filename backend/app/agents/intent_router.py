@@ -54,7 +54,10 @@ class CookingIntentRouter:
             IntentResult（意图 + 槽位 + 消解后查询 + 澄清判断）
         """
         # 历史 + 当前消息一起传给模型，由模型完成指代消解
-        history = messages[-6:]  # 只带最近 3 轮，避免上下文过长
+        # 过滤删除标记消息，避免污染上下文
+        history = [
+            m for m in messages if getattr(m, "name", None) != "__deletion__"
+        ][-6:]  # 只带最近 3 轮，避免上下文过长
         invoke_messages = [("system", SYSTEM_PROMPT), *history]
 
         try:

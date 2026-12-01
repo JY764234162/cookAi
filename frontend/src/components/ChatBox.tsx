@@ -2,13 +2,14 @@
  * 聊天区：全宽消息流（AI 无气泡平铺）+ 底部居中大输入框
  */
 import { FC, useState, useRef, useEffect, useMemo } from 'react'
-import { Button, Input, Modal, Spin, Tag, Tooltip, message } from 'antd'
+import { Button, Checkbox, Input, Spin, Tag, Tooltip, message } from 'antd'
 import {
   ArrowUpOutlined,
   LoadingOutlined,
   CopyOutlined,
   CheckOutlined,
   EditOutlined,
+  DeleteOutlined,
 } from '@ant-design/icons'
 import MarkdownIt from 'markdown-it'
 import { useChatStore } from '@/hooks/useChatStore'
@@ -36,6 +37,10 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
   const [resuming, setResuming] = useState(false)
   // 编辑历史消息（时光回溯）
   const [editing, setEditing] = useState<{ index: number; value: string } | null>(null)
+  // 删除模式：按问答对勾选删除
+  const [deleteMode, setDeleteMode] = useState(false)
+  const [selectedPairs, setSelectedPairs] = useState<Set<string>>(new Set())
+  const [deleting, setDeleting] = useState(false)
   const { messages, loading, initializing, addMessage, updateMessage, setMessages, setLoading } =
     useChatStore()
   const messagesEndRef = useRef<HTMLDivElement>(null)
@@ -114,7 +119,7 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
     }
   }
 
-  // 时光回溯：编辑历史消息，从该 checkpoint 分叉重跑
+  // 时光回溯：编辑历史消息，从该 checkpoint 分叉流式重跑
   const handleRollback = async () => {
     if (!editing || !editing.value.trim()) return
     const { index, value } = editing
@@ -123,9 +128,7 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
     setLoading(true)
 
     try {
-      const reply = await cookAIService.rollback(cookAIService.currentSessionId, index, newText)
-
-      // 本地消息截断到回滚点，追加编辑后的新对话
+      // 本地：清空该消息之后的历史，替换为编辑后的提问 + 空占位
       setMessages(useChatStore.getState().messages.slice(0, index))
       addMessage({
         id: `msg-${Date.now()}`,
@@ -133,23 +136,38 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
         content: newText,
         timestamp: new Date().toISOString(),
       })
-      if (reply) {
-        addMessage({
-          id: `msg-${Date.now()}-ai`,
-          role: 'assistant',
-          content: reply,
-          timestamp: new Date().toISOString(),
-        })
-      } else {
-        // 分叉后进入中断
+      const aiMessageId = `msg-${Date.now()}-ai`
+      addMessage({
+        id: aiMessageId,
+        role: 'assistant',
+        content: '',
+        timestamp: new Date().toISOString(),
+      })
+
+      let fullContent = ''
+      await cookAIService.rollbackStream(
+        cookAIService.currentSessionId,
+        index,
+        newText,
+        (chunk) => {
+          fullContent += chunk
+          updateMessage(aiMessageId, fullContent)
+        }
+      )
+
+      if (!fullContent) {
+        updateMessage(aiMessageId, '')
+        // 分叉后可能进入中断状态
         const pending = await cookAIService.getPendingInterrupt(cookAIService.currentSessionId)
         if (pending.interrupted && pending.payload) {
           setPendingInterrupt(pending.payload)
+        } else {
+          updateMessage(aiMessageId, '抱歉，我没有生成有效的回复。')
         }
       }
     } catch (error: any) {
       console.error('回溯失败:', error)
-      message.error(error.response?.data?.detail || '回溯失败，请重试')
+      message.error(error.message || '回溯失败，请重试')
     } finally {
       setLoading(false)
     }
@@ -185,6 +203,171 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
   const isStreaming =
     loading && !!lastMessage && lastMessage.role === 'assistant' && !!lastMessage.content
 
+  // 问答对分组：user + 紧随其后的 assistant 为一组；落单消息单独一组
+  // 勾选单位是组（勾选问题或答案都会选中整组，保证删除最小单位是完整问答对）
+  const messagePairs = useMemo(() => {
+    const result: { key: string; indices: number[] }[] = []
+    let i = 0
+    while (i < messages.length) {
+      if (messages[i].role === 'user' && messages[i + 1]?.role === 'assistant') {
+        result.push({ key: `pair-${messages[i].id}`, indices: [i, i + 1] })
+        i += 2
+      } else {
+        result.push({ key: `single-${messages[i].id}`, indices: [i] })
+        i += 1
+      }
+    }
+    return result
+  }, [messages])
+
+  const togglePair = (key: string) => {
+    setSelectedPairs((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  const exitDeleteMode = () => {
+    setDeleteMode(false)
+    setSelectedPairs(new Set())
+  }
+
+  // 删除选中的问答对（后端从 checkpoint 删除 + 本地移除）
+  const handleDeletePairs = async () => {
+    setDeleting(true)
+    try {
+      const chosen = messagePairs.filter((p) => selectedPairs.has(p.key))
+      const pairs = chosen.map((p) => {
+        const msgs = p.indices.map((i) => messages[i])
+        return {
+          user_content: msgs.find((m) => m.role === 'user')?.content ?? null,
+          assistant_content: msgs.find((m) => m.role === 'assistant')?.content ?? null,
+        }
+      })
+
+      await cookAIService.deleteMessages(cookAIService.currentSessionId, pairs)
+
+      // 本地更新：每组第一条替换为删除标记（保持原位），其余移除
+      const markerCountById = new Map<string, number>()
+      const removeIds = new Set<string>()
+      chosen.forEach((p) => {
+        const ids = p.indices.map((i) => messages[i].id)
+        markerCountById.set(ids[0], ids.length)
+        ids.slice(1).forEach((id) => removeIds.add(id))
+      })
+      setMessages(
+        messages
+          .filter((m) => !removeIds.has(m.id))
+          .map((m) =>
+            markerCountById.has(m.id)
+              ? { ...m, role: 'marker' as const, content: String(markerCountById.get(m.id)) }
+              : m
+          )
+      )
+      message.success(`已删除 ${chosen.length} 组问答`)
+      exitDeleteMode()
+    } catch (error) {
+      console.error('删除失败:', error)
+      message.error('删除失败，请重试')
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  // 单条消息渲染（普通模式与删除模式共用）
+  const renderMessage = (msg: (typeof renderedMessages)[number], index: number) =>
+    msg.role === 'marker' ? (
+      /* 删除占位标记：原位置显示删除条数 */
+      <div key={msg.id} className={styles.deletionMarker}>
+        <span>你删除了 {msg.content} 条消息</span>
+      </div>
+    ) : msg.html !== null ? (
+      /* AI 消息：全宽无气泡（流式占位期间内容为空则不渲染块） */
+      msg.content === '' ? null : (
+        <div key={msg.id} className={styles.aiMessage}>
+          <div
+            className={`${styles.markdown} ${
+              isStreaming && msg.id === lastMessage?.id ? styles.streaming : ''
+            }`}
+            dangerouslySetInnerHTML={{ __html: msg.html }}
+          />
+          <div className={styles.messageActions}>
+            <Tooltip title={copiedId === msg.id ? '已复制' : '复制'}>
+              <Button
+                type="text"
+                size="small"
+                icon={copiedId === msg.id ? <CheckOutlined /> : <CopyOutlined />}
+                onClick={() => handleCopy(msg.id, msg.content)}
+              />
+            </Tooltip>
+            <Tooltip title="删除（按问答对）">
+              <Button
+                type="text"
+                size="small"
+                icon={<DeleteOutlined />}
+                onClick={() => setDeleteMode(true)}
+              />
+            </Tooltip>
+            <span className={styles.messageTime}>
+              {new Date(msg.timestamp).toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+              })}
+            </span>
+          </div>
+        </div>
+      )
+    ) : editing?.index === index ? (
+      /* 编辑态：消息原地变为输入框，操作按钮在下方 */
+      <div key={msg.id} className={styles.userMessage}>
+        <div className={styles.editBox}>
+          <TextArea
+            value={editing.value}
+            onChange={(e) => setEditing({ index, value: e.target.value })}
+            onPressEnter={(e) => {
+              if (!e.shiftKey) {
+                e.preventDefault()
+                handleRollback()
+              }
+            }}
+            autoSize={{ minRows: 1, maxRows: 6 }}
+            variant="borderless"
+            autoFocus
+          />
+          <div className={styles.editActions}>
+            <span className={styles.editHintInline}>将从这里重新对话，之后的历史会被替代</span>
+            <Button size="small" onClick={() => setEditing(null)}>
+              取消
+            </Button>
+            <Button
+              size="small"
+              type="primary"
+              onClick={handleRollback}
+              disabled={!editing.value.trim()}
+            >
+              重新发送
+            </Button>
+          </div>
+        </div>
+      </div>
+    ) : (
+      /* 用户消息：右侧气泡（hover 显示编辑按钮，触发时光回溯） */
+      <div key={msg.id} className={styles.userMessage}>
+        <Tooltip title="编辑并从此处重新对话">
+          <Button
+            type="text"
+            size="small"
+            icon={<EditOutlined />}
+            className={styles.editButton}
+            onClick={() => setEditing({ index, value: msg.content })}
+          />
+        </Tooltip>
+        <div className={styles.userBubble}>{msg.content}</div>
+      </div>
+    )
+
   return (
     <div className={styles.chatBox}>
       {/* 消息流 */}
@@ -208,52 +391,26 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
                 <span onClick={() => setInputValue('红烧肉多少卡？')}>红烧肉多少卡？</span>
               </div>
             </div>
-          ) : (
-            renderedMessages.map((msg, index) =>
-              msg.html !== null ? (
-                /* AI 消息：全宽无气泡（流式占位期间内容为空则不渲染块） */
-                msg.content === '' ? null : (
-                  <div key={msg.id} className={styles.aiMessage}>
-                    <div
-                      className={`${styles.markdown} ${
-                        isStreaming && msg.id === lastMessage?.id ? styles.streaming : ''
-                      }`}
-                      dangerouslySetInnerHTML={{ __html: msg.html }}
+          ) : deleteMode ? (
+            /* 删除模式：按问答对分组勾选（勾问题或答案都会选中整对；删除标记不可选） */
+            messagePairs.map((pair) => {
+              const isMarkerGroup = messages[pair.indices[0]]?.role === 'marker'
+              return (
+                <div key={pair.key} className={styles.pairRow}>
+                  {!isMarkerGroup && (
+                    <Checkbox
+                      checked={selectedPairs.has(pair.key)}
+                      onChange={() => togglePair(pair.key)}
                     />
-                    <div className={styles.messageActions}>
-                      <Tooltip title={copiedId === msg.id ? '已复制' : '复制'}>
-                        <Button
-                          type="text"
-                          size="small"
-                          icon={copiedId === msg.id ? <CheckOutlined /> : <CopyOutlined />}
-                          onClick={() => handleCopy(msg.id, msg.content)}
-                        />
-                      </Tooltip>
-                      <span className={styles.messageTime}>
-                        {new Date(msg.timestamp).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
-                    </div>
+                  )}
+                  <div className={styles.pairContent}>
+                    {pair.indices.map((i) => renderMessage(renderedMessages[i], i))}
                   </div>
-                )
-              ) : (
-                /* 用户消息：右侧气泡（hover 显示编辑按钮，触发时光回溯） */
-                <div key={msg.id} className={styles.userMessage}>
-                  <Tooltip title="编辑并从此处重新对话">
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<EditOutlined />}
-                      className={styles.editButton}
-                      onClick={() => setEditing({ index, value: msg.content })}
-                    />
-                  </Tooltip>
-                  <div className={styles.userBubble}>{msg.content}</div>
                 </div>
               )
-            )
+            })
+          ) : (
+            renderedMessages.map((msg, index) => renderMessage(msg, index))
           )}
 
           {/* 中断确认卡片（Human-in-the-loop） */}
@@ -298,7 +455,41 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
         </div>
       </div>
 
-      {/* 底部输入区（居中限宽） */}
+      {/* 底部区域：删除模式显示确认操作区，否则显示输入框 */}
+      {deleteMode ? (
+        <div className={styles.inputArea}>
+          <div className={styles.inputInner}>
+            <div className={styles.deleteConfirmBox}>
+              <div className={styles.deleteConfirmInfo}>
+                <DeleteOutlined className={styles.deleteConfirmIcon} />
+                <div className={styles.deleteConfirmText}>
+                  <span className={styles.deleteConfirmTitle}>
+                    {selectedPairs.size > 0
+                      ? `已选 ${selectedPairs.size} 组问答`
+                      : '勾选要删除的问答'}
+                  </span>
+                  <span className={styles.deleteConfirmHint}>
+                    勾选问题或答案都会选中整对，删除后不可恢复
+                  </span>
+                </div>
+              </div>
+              <div className={styles.deleteConfirmActions}>
+                <Button onClick={exitDeleteMode}>取消</Button>
+                <Button
+                  danger
+                  type="primary"
+                  icon={<DeleteOutlined />}
+                  disabled={selectedPairs.size === 0}
+                  loading={deleting}
+                  onClick={handleDeletePairs}
+                >
+                  删除{selectedPairs.size > 0 ? ` ${selectedPairs.size} 组问答` : ''}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
       <div className={styles.inputArea}>
         <div className={styles.inputInner}>
           <div className={styles.inputBox}>
@@ -328,26 +519,7 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
           <div className={styles.disclaimer}>内容由 AI 生成，请注意核实重要信息</div>
         </div>
       </div>
-
-      {/* 编辑历史消息（时光回溯） */}
-      <Modal
-        title="编辑消息并重新对话"
-        open={editing !== null}
-        onOk={handleRollback}
-        onCancel={() => setEditing(null)}
-        okText="重新发送"
-        cancelText="取消"
-      >
-        <div className={styles.editHint}>
-          将从这条消息处回溯，之后的历史会被新的对话分支替代。
-        </div>
-        <TextArea
-          value={editing?.value ?? ''}
-          onChange={(e) => setEditing((prev) => prev && { ...prev, value: e.target.value })}
-          autoSize={{ minRows: 2, maxRows: 6 }}
-          maxLength={500}
-        />
-      </Modal>
+      )}
     </div>
   )
 }

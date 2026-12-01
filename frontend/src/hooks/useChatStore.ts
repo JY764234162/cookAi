@@ -7,7 +7,7 @@ import { cookAIService, SessionInfo } from '@/services/cookAIService'
 
 export interface Message {
   id: string
-  role: 'user' | 'assistant'
+  role: 'user' | 'assistant' | 'marker' // marker = 删除占位（content 为删除条数）
   content: string
   timestamp: string // ISO 字符串
 }

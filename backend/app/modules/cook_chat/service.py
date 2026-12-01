@@ -5,7 +5,7 @@ import asyncio
 from datetime import datetime, timezone
 from uuid import UUID
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.types import Command
 from sqlalchemy import select, delete
@@ -23,6 +23,10 @@ logger = get_logger(__name__)
 def _thread_id(user_id: UUID, session_id: str) -> str:
     """checkpointer 线程 ID：用户前缀天然隔离"""
     return f"{user_id}:{session_id}"
+
+
+# 删除标记消息：被删问答对的原位置留下的占位（content 为删除条数）
+DELETION_MARKER_NAME = "__deletion__"
 
 
 class CookingChatService:
@@ -146,45 +150,128 @@ class CookingChatService:
         )
         return state["messages"][-1].content
 
-    async def rollback(self, user_id: UUID, session_id: str, message_index: int, new_message: str) -> str | None:
-        """时光回溯：回到第 message_index 条消息之前的状态，以 new_message 分叉重跑
-
-        Args:
-            message_index: 回滚点（保留前 N 条消息，编辑第 N 条）
-            new_message: 编辑后的新消息文本
-
-        Returns:
-            新的 AI 回复；找不到对应 checkpoint 返回 None
-        """
+    async def find_rollback_config(self, user_id: UUID, session_id: str, message_index: int) -> dict | None:
+        """时光回溯：找到「第 message_index 条消息之前」的历史 checkpoint config"""
         config = {"configurable": {"thread_id": _thread_id(user_id, session_id)}}
 
         # 遍历 checkpoint 历史（新→旧），找到消息数恰好等于回滚点的快照
-        target_config = None
         async for snapshot in self.orchestrator.aget_state_history(config):
             messages = snapshot.values.get("messages", [])
             if len(messages) == message_index:
-                target_config = snapshot.config
-                break
+                return snapshot.config
 
-        if target_config is None:
-            return None
+        return None
 
-        # 从旧 checkpoint 分叉执行（原历史保留，thread 指向新分支）
-        state = await self.orchestrator.ainvoke(
+    async def rollback_stream(self, user_id: UUID, session_id: str, target_config: dict, new_message: str):
+        """从旧 checkpoint 分叉，以 new_message 流式重跑（原历史保留，thread 指向新分支）"""
+        full_reply = ""
+        yielded = False
+
+        async for event in self.orchestrator.astream_events(
             {
                 "messages": [HumanMessage(content=new_message)],
                 "user_id": str(user_id),
             },
             config=target_config,
-        )
+            version="v2",
+        ):
+            if event["event"] != "on_chat_model_stream":
+                continue
+            if "nostream" in event.get("tags", []):
+                continue
 
-        # 分叉后同样可能有中断
-        if await self._pending_interrupt(config):
-            return ""
+            chunk = event["data"]["chunk"]
+            if chunk.content:
+                yielded = True
+                full_reply += chunk.content
+                yield chunk.content
 
-        reply = state["messages"][-1].content
-        asyncio.create_task(extract_and_save(user_id, new_message, reply))
-        return reply
+        # fallback 等无 LLM 节点：补发最终消息
+        config = {"configurable": {"thread_id": _thread_id(user_id, session_id)}}
+        if not yielded:
+            snapshot = await self.orchestrator.aget_state(config)
+            messages = snapshot.values.get("messages", []) if snapshot.values else []
+            if messages and isinstance(messages[-1], AIMessage):
+                full_reply = messages[-1].content
+                yield full_reply
+
+        if full_reply:
+            asyncio.create_task(extract_and_save(user_id, new_message, full_reply))
+
+    async def delete_messages(
+        self,
+        user_id: UUID,
+        session_id: str,
+        pairs: list[dict],
+    ) -> int:
+        """按问答对删除消息，并在原位置留下「你删除了 x 条消息」标记
+
+        实现：每组第一条消息用同 id 的标记消息**原地替换**（add_messages 同 id 为替换语义，
+        位置不变），组内其余消息用 RemoveMessage 删除。
+        标记消息：HumanMessage(name="__deletion__", content=删除条数)。
+        """
+        if not await self._owns_session(user_id, session_id):
+            return 0
+
+        config = {"configurable": {"thread_id": _thread_id(user_id, session_id)}}
+        snapshot = await self.orchestrator.aget_state(config)
+        messages = snapshot.values.get("messages", []) if snapshot.values else []
+
+        updates: list = []
+        used_ids: set[str] = set()
+        removed_count = 0
+
+        for pair in pairs:
+            user_content = pair.get("user_content")
+            assistant_content = pair.get("assistant_content")
+
+            # 匹配一组消息（问题 + 紧随的答案；或落单的一条）
+            group: list = []
+            if user_content:
+                for idx, m in enumerate(messages):
+                    if (
+                        isinstance(m, HumanMessage)
+                        and getattr(m, "name", None) != DELETION_MARKER_NAME
+                        and m.content == user_content
+                        and m.id not in used_ids
+                    ):
+                        group.append(m)
+                        if idx + 1 < len(messages):
+                            nxt = messages[idx + 1]
+                            if isinstance(nxt, AIMessage) and (
+                                assistant_content is None or nxt.content == assistant_content
+                            ):
+                                group.append(nxt)
+                        break
+
+            if not group and assistant_content:
+                for m in messages:
+                    if (
+                        isinstance(m, AIMessage)
+                        and m.content == assistant_content
+                        and m.id not in used_ids
+                    ):
+                        group.append(m)
+                        break
+
+            if not group:
+                continue
+
+            used_ids.update(m.id for m in group)
+            # 第一条 → 同 id 替换为删除标记（保持原位）；其余 → 删除
+            updates.append(HumanMessage(
+                id=group[0].id,
+                content=str(len(group)),
+                name=DELETION_MARKER_NAME,
+            ))
+            updates.extend(RemoveMessage(id=m.id) for m in group[1:])
+            removed_count += len(group)
+
+        if updates:
+            await self.orchestrator.aupdate_state(config, {"messages": updates})
+            logger.info(f"🗑️ 已删除 {removed_count} 条消息并留下标记 (session={session_id})")
+
+        return removed_count
 
     # ============ 会话管理（全部按 user_id 隔离） ============
 
@@ -209,7 +296,11 @@ class CookingChatService:
         messages = snapshot.values.get("messages", []) if snapshot and snapshot.values else []
         return [
             {
-                "role": "user" if isinstance(m, HumanMessage) else "assistant",
+                "role": (
+                    "marker"
+                    if getattr(m, "name", None) == DELETION_MARKER_NAME
+                    else ("user" if isinstance(m, HumanMessage) else "assistant")
+                ),
                 "content": m.content,
             }
             for m in messages
