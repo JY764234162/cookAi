@@ -29,10 +29,10 @@ async def lifespan(app: FastAPI):
         await get_retriever()
         logger.info("✅ RAG 检索器已初始化")
 
-        # 初始化 Agent
-        from app.agents import init_cooking_advisor
-        await init_cooking_advisor()
-        logger.info("✅ Agent 已初始化")
+        # 初始化聊天服务（含主 Agent 编排器）
+        from app.modules.cook_chat.service import get_chat_service
+        await get_chat_service()
+        logger.info("✅ 主 Agent 已初始化")
 
         logger.info("✅ 应用启动完成！")
 

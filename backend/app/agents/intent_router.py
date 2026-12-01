@@ -1,129 +1,75 @@
 """
-意图识别路由器
+意图识别路由器：一次 LLM 调用完成 意图分类 + 槽位提取 + 指代消解 + 澄清判断
 """
-import re
 from langchain.chat_models import init_chat_model
-from app.agents.schemas import Intent
+from langchain_core.messages import BaseMessage
+
+from app.agents.schemas import Intent, IntentResult
 from app.core.config import settings
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
+SYSTEM_PROMPT = """你是 CookAI（厨房 AI 助手）的意图识别器。根据对话历史和用户最新消息，输出结构化路由结果。
+
+## 可选意图
+- recipe_search：查找菜谱、了解某道菜怎么做（如"红烧肉怎么做"）
+- step_qa：针对某道菜的步骤/细节追问（如"炒糖色用什么火"）
+- nutrition_qa：询问某道菜的热量/营养（如"红烧肉多少卡"）
+- ingredient_search：用户给出食材、问能做什么菜（如"我有鸡蛋和西红柿"）
+- recipe_recommend：求推荐（如"推荐几个素菜"、"有什么下饭菜"）
+- chitchat：闲聊寒暄、感谢、告别，与做菜无关的日常对话
+- fallback：与做菜完全无关且无法回答的问题（如"今天天气怎么样"）
+
+## 规则
+1. resolved_query：结合历史把用户的话补全成独立完整的查询。例如历史在聊"红烧肉"，用户问"那要多少油"，resolved_query 应为"红烧肉要放多少油"。无历史时等于用户原话。
+2. 指代消解后如果本轮意图与上一轮相同（继续追问同一道菜），按实际语义选 recipe_search/step_qa/nutrition_qa，不要选别的。
+3. need_clarify 仅在信息严重不足时置 true（如"我想做个菜"、"随便推荐点啥"没有任何方向），并给出简短反问 clarify_question。用户给出了食材/菜名/分类等任何方向都不要反问。
+4. 槽位提取：dish_name（菜品名）、ingredients（食材列表）、category（分类：素菜/肉菜/水产/汤/主食/早餐/甜品/饮品/半成品/调料）。
+"""
+
 
 class CookingIntentRouter:
-    """烹饪意图识别路由"""
+    """LLM 意图路由器（结构化输出）"""
 
     def __init__(self):
-        self.model = init_chat_model(
-            model=settings.llm.chat_model,
+        model = init_chat_model(
+            settings.llm.chat_model,
             api_key=settings.llm.api_key,
-            extra_body={"thinking": {"type": "disabled"}}
+            extra_body={"thinking": {"type": "disabled"}},
         )
+        self.route_model = model.with_structured_output(IntentResult).with_config({
+            "tags": ["nostream"]
+        })
 
-        # 寒暄模式
-        self.greetings_patterns = {
-            "你好": "你好！👋 我是你的做菜助手，来帮你解决烹饪问题吧！有什么需要帮助的吗？",
-            "hi": "嗨！👋 很高兴认识你，请问今天想做什么菜呢？",
-            "hello": "Hello! 👋 我是CookAI，很高兴为你服务！",
-            "谢谢": "不客气！😊 还有其他问题吗？",
-            "再见": "再见！👋 下次再见，祝你做菜愉快！",
-            "拜拜": "拜拜！👋 期待下次为你服务！",
-            "谢谢你": "不用谢！😊 我很乐意帮助你。",
-        }
-
-    def route(self, user_message: str, context: str = "") -> Intent | str:
+    async def route(self, messages: list[BaseMessage]) -> IntentResult:
         """
         识别用户意图
 
         Args:
-            user_message: 用户消息
-            context: 上下文信息
+            messages: 完整对话历史（最后一条为当前用户消息）
 
         Returns:
-            Intent 或寒暄回复字符串
+            IntentResult（意图 + 槽位 + 消解后查询 + 澄清判断）
         """
-        # 第一阶段：匹配寒暄
-        for pattern, reply in self.greetings_patterns.items():
-            if pattern in user_message.lower():
-                logger.info(f"寒暄识别: {pattern}")
-                return reply
-
-        # 第二阶段：规则匹配业务意图
-        intent = self._match_intent(user_message)
-        if intent:
-            logger.info(f"意图识别（规则）: {intent}")
-            return intent
-
-        # 第三阶段：LLM 识别意图
-        intent = self._llm_identify_intent(user_message, context)
-        logger.info(f"意图识别（LLM）: {intent}")
-        return intent
-
-    def _match_intent(self, message: str) -> Intent | None:
-        """基于规则匹配意图"""
-        message_lower = message.lower()
-
-        # 菜谱搜索
-        if any(keyword in message_lower for keyword in ["怎么做", "怎样做", "如何做", "做", "菜谱", "食谱"]):
-            return Intent.RECIPE_SEARCH
-
-        # 快手菜
-        if any(keyword in message_lower for keyword in ["快手", "简单", "快速", "10分钟", "5分钟"]):
-            return Intent.QUICK_RECIPE
-
-        # 食材替代
-        if any(keyword in message_lower for keyword in ["替代", "换", "没有", "用什么", "用啥"]):
-            return Intent.INGREDIENT_SUBSTITUTE
-
-        # 做菜技巧
-        if any(keyword in message_lower for keyword in ["技巧", "窍门", "怎样", "怎么", "为什么", "怎样"]):
-            return Intent.COOKING_TIPS
-
-        # 时间预估
-        if any(keyword in message_lower for keyword in ["要多久", "需要多长时间", "耗时"]):
-            return Intent.TIME_ESTIMATE
-
-        # 难度筛选
-        if any(keyword in message_lower for keyword in ["难度", "简单", "复杂", "容易"]):
-            return Intent.DIFFICULTY_FILTER
-
-        return None
-
-    def _llm_identify_intent(self, message: str, context: str) -> Intent:
-        """使用 LLM 识别意图"""
-        prompt = f"""
-你是一个烹饪 AI 助手的意图识别器。请分析用户消息，识别用户的意图。
-
-可选的意图包括：
-- recipe_search: 用户想要查找菜谱或了解如何做某道菜
-- recipe_detail: 用户想要获取某道菜的详细步骤和材料
-- ingredient_substitute: 用户想要了解食材替代方案
-- cooking_tips: 用户想要获取做菜技巧和建议
-- quick_recipe: 用户想要快速/简单的菜谱
-- time_estimate: 用户想要了解烹饪时间
-- difficulty_filter: 用户想按难度筛选菜谱
-- chitchat: 用户在进行日常对话
-
-用户消息: {message}
-上下文: {context}
-
-直接返回意图名称，不要返回其他内容。
-"""
+        # 历史 + 当前消息一起传给模型，由模型完成指代消解
+        history = messages[-6:]  # 只带最近 3 轮，避免上下文过长
+        invoke_messages = [("system", SYSTEM_PROMPT), *history]
 
         try:
-            response = self.model.invoke(prompt)
-            intent_str = response.content.strip().lower()
-
-            # 尝试匹配到 Intent
-            for intent in Intent:
-                if intent.value in intent_str:
-                    return intent
-
-            return Intent.FALLBACK
-
+            result: IntentResult = await self.route_model.ainvoke(invoke_messages)
+            logger.info(
+                f"意图: {result.intent.value} | 消解后: {result.resolved_query} "
+                f"| 槽位: dish={result.dish_name} ingredients={result.ingredients} "
+                f"category={result.category} | clarify={result.need_clarify}"
+            )
+            return result
         except Exception as e:
-            logger.error(f"LLM 意图识别失败: {e}")
-            return Intent.FALLBACK
+            logger.error(f"❌ 意图识别失败: {e}")
+            return IntentResult(
+                intent=Intent.FALLBACK,
+                resolved_query=messages[-1].content if messages else "",
+            )
 
 
 # 全局路由器实例

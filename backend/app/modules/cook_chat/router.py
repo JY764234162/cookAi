@@ -16,6 +16,7 @@ router = APIRouter(prefix="/api/cook-chat", tags=["cook-chat"])
 class ChatRequest(BaseModel):
     """聊天请求"""
     message: str
+    session_id: str = "default"
     stream: bool = False
 
 
@@ -41,7 +42,7 @@ async def send_message(request: ChatRequest) -> ChatResponse:
 
     try:
         service = await get_chat_service()
-        reply = await service.chat(request.message)
+        reply = await service.chat(request.message, thread_id=request.session_id)
 
         return ChatResponse(reply=reply, status="success")
 
@@ -74,7 +75,7 @@ async def stream_message(request: ChatRequest):
         service = await get_chat_service()
 
         async def event_generator():
-            async for chunk in service.chat_stream(request.message):
+            async for chunk in service.chat_stream(request.message, thread_id=request.session_id):
                 # SSE 格式: data: <content>\n\n
                 yield f"data: {chunk}\n\n"
 

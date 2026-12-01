@@ -1,30 +1,42 @@
 """
-Agent 状态定义和意图枚举
+Agent 状态定义、意图枚举、结构化输出 Schema
 """
 from enum import Enum
-from dataclasses import dataclass, field
+from typing import Annotated, Optional
+
 from langchain_core.messages import BaseMessage
+from langgraph.graph.message import add_messages
+from pydantic import BaseModel, Field
+from typing_extensions import TypedDict
 
 
 class Intent(str, Enum):
     """用户意图枚举"""
-    RECIPE_SEARCH = "recipe_search"           # 查菜谱
-    RECIPE_DETAIL = "recipe_detail"           # 获取菜谱详情
-    INGREDIENT_SUBSTITUTE = "ingredient_substitute"  # 食材替代
-    COOKING_TIPS = "cooking_tips"             # 做菜技巧
-    QUICK_RECIPE = "quick_recipe"             # 快手菜
-    TIME_ESTIMATE = "time_estimate"           # 时间预估
-    DIFFICULTY_FILTER = "difficulty_filter"   # 难度筛选
-    CHITCHAT = "chitchat"                     # 闲聊
-    FALLBACK = "fallback"                     # 兜底
+    RECIPE_SEARCH = "recipe_search"          # 查菜谱、怎么做某道菜
+    STEP_QA = "step_qa"                      # 某道菜的步骤/细节追问
+    NUTRITION_QA = "nutrition_qa"            # 热量/营养属性
+    INGREDIENT_SEARCH = "ingredient_search"  # 有食材能做什么
+    RECIPE_RECOMMEND = "recipe_recommend"    # 推荐菜品
+    CLARIFY = "clarify"                      # 查询过模糊，需反问
+    CHITCHAT = "chitchat"                    # 闲聊寒暄
+    FALLBACK = "fallback"                    # 无法识别
 
 
-@dataclass
-class CookingAgentState:
-    """烹饪 Agent 状态"""
-    messages: list[BaseMessage] = field(default_factory=list)
-    active_workflow: str = ""                  # 当前活跃工作流
-    previous_workflow: str = ""                # 上一个工作流
-    current_intent: Intent = Intent.FALLBACK   # 当前识别意图
-    context: dict = field(default_factory=dict)  # 上下文信息
-    history: dict = field(default_factory=dict)  # 会话历史
+class IntentResult(BaseModel):
+    """意图识别结构化输出"""
+    intent: Intent = Field(description="用户意图")
+    dish_name: Optional[str] = Field(default=None, description="涉及的菜品名称，如「红烧肉」")
+    ingredients: list[str] = Field(default_factory=list, description="用户提到的食材列表")
+    category: Optional[str] = Field(default=None, description="菜品分类，如 素菜/肉菜/汤/早餐/甜品")
+    resolved_query: str = Field(description="结合对话历史补全后的完整查询（指代消解），无历史时等于用户原话")
+    need_clarify: bool = Field(default=False, description="信息是否严重不足、必须反问用户才能继续")
+    clarify_question: Optional[str] = Field(default=None, description="need_clarify 为 true 时要反问用户的问题")
+
+
+class AgentState(TypedDict, total=False):
+    """LangGraph 主状态"""
+    messages: Annotated[list[BaseMessage], add_messages]
+    intent: Intent                 # 本轮识别出的意图
+    resolved_query: str            # 指代消解后的查询
+    slots: dict                    # dish_name / ingredients / category
+    clarify_count: int             # 本会话已澄清次数（最多 1 次）

@@ -1,142 +1,79 @@
 """
-烹饪工作流编排器 - 主 StateGraph
+烹饪主 Agent 编排器：意图识别 → 确定性分支路由
 """
-from langchain_core.messages import AIMessage, BaseMessage
 from langgraph.constants import START, END
 from langgraph.graph import StateGraph
-from langgraph.types import Command
 
-from app.agents.schemas import CookingAgentState, Intent
+from app.agents import nodes
 from app.agents.intent_router import router
-from app.agents.cooking_advisor import get_cooking_advisor
+from app.agents.schemas import AgentState, Intent
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
+# 意图 → 节点名 映射
+INTENT_NODE_MAP = {
+    Intent.RECIPE_SEARCH: "rag_qa",
+    Intent.STEP_QA: "rag_qa",
+    Intent.NUTRITION_QA: "rag_qa",
+    Intent.INGREDIENT_SEARCH: "ingredient_search",
+    Intent.RECIPE_RECOMMEND: "recommend",
+    Intent.CLARIFY: "clarify",
+    Intent.CHITCHAT: "chitchat",
+    Intent.FALLBACK: "fallback",
+}
 
-def route_node(state: CookingAgentState) -> Command[Intent]:
-    """
-    意图识别节点：判断用户意图，路由到相应工作流
-    """
-    # 获取用户最新消息
-    messages = state.messages
-    if not messages:
-        return Command(
-            update={
-                "active_workflow": "fallback",
-                "current_intent": Intent.FALLBACK
-            },
-            goto=END
-        )
 
-    # 获取用户消息文本
-    user_message = messages[-1].content if hasattr(messages[-1], 'content') else str(messages[-1])
+async def intent_node(state: AgentState) -> dict:
+    """意图识别节点：分类 + 槽位 + 指代消解 + 澄清判断"""
+    result = await router.route(state["messages"])
 
-    # 获取上下文
-    previous_workflow = state.previous_workflow or ""
-    previous_ai = _find_previous_ai_message(messages)
-    context = f"上一工作流: {previous_workflow}\n上一回复: {previous_ai}"
+    intent = result.intent
 
-    # 路由识别
-    result = router.route(user_message, context)
+    # 澄清降级：已澄清过 1 次仍模糊，或模型给了反问但意图本身明确 → 直接放行去检索
+    if intent == Intent.CLARIFY or result.need_clarify:
+        if state.get("clarify_count", 0) >= 1:
+            intent = Intent.RECIPE_SEARCH
+            logger.info("已澄清过，降级为 recipe_search 直接检索")
+        else:
+            intent = Intent.CLARIFY
 
-    if isinstance(result, str):
-        # 识别为寒暄，直接返回固定回复
-        logger.info(f"寒暄回复: {result[:50]}")
-        return Command(
-            update={
-                "active_workflow": "chitchat",
-                "current_intent": Intent.CHITCHAT,
-                "previous_workflow": previous_workflow,
-                "messages": state.messages + [AIMessage(content=result)]
-            },
-            goto=END
-        )
-
-    # 识别为业务意图，路由到 cooking_advisor
-    intent = result
-    logger.info(f"业务意图: {intent.value}")
-
-    return Command(
-        update={
-            "active_workflow": "cooking_advisor",
-            "current_intent": intent,
-            "previous_workflow": previous_workflow
+    return {
+        "intent": intent,
+        "resolved_query": result.resolved_query,
+        "slots": {
+            "dish_name": result.dish_name,
+            "ingredients": result.ingredients,
+            "category": result.category,
+            "clarify_question": result.clarify_question,
         },
-        goto="cooking_advisor"
-    )
+    }
 
 
-async def cooking_advisor_node(state: CookingAgentState) -> Command:
-    """
-    烹饪 Agent 节点：处理业务意图
-    """
-    try:
-        # 获取 Agent
-        advisor = await get_cooking_advisor()
-
-        # 执行 Agent
-        messages = state.messages
-        config = {"configurable": {"thread_id": "default"}}
-
-        # 调用 Agent（流式处理）
-        result = advisor.invoke(
-            {"messages": messages},
-            config=config
-        )
-
-        # 提取 AI 回复
-        ai_message = result["messages"][-1]
-
-        logger.info(f"Agent 回复成功")
-
-        return Command(
-            update={
-                "messages": state.messages + [ai_message],
-                "active_workflow": "done"
-            },
-            goto=END
-        )
-
-    except Exception as e:
-        logger.error(f"Agent 执行失败: {e}")
-        error_msg = f"抱歉，我处理时出了问题: {str(e)}"
-
-        return Command(
-            update={
-                "messages": state.messages + [AIMessage(content=error_msg)],
-                "active_workflow": "error"
-            },
-            goto=END
-        )
+def route_by_intent(state: AgentState) -> str:
+    """按意图路由到对应分支节点"""
+    return INTENT_NODE_MAP.get(state.get("intent", Intent.FALLBACK), "fallback")
 
 
-def _find_previous_ai_message(messages: list[BaseMessage]) -> str:
-    """查找上一条 AI 消息"""
-    for message in reversed(messages[:-1]):
-        if isinstance(message, AIMessage):
-            content = message.content
-            if isinstance(content, str):
-                return content[:100]
+def build_orchestrator():
+    """构建并编译主 StateGraph"""
+    graph = StateGraph(AgentState)
 
-    return ""
+    # 节点
+    graph.add_node("intent", intent_node)
+    graph.add_node("rag_qa", nodes.rag_qa_node)
+    graph.add_node("ingredient_search", nodes.ingredient_search_node)
+    graph.add_node("recommend", nodes.recommend_node)
+    graph.add_node("clarify", nodes.clarify_node)
+    graph.add_node("chitchat", nodes.chitchat_node)
+    graph.add_node("fallback", nodes.fallback_node)
 
+    # 边：START → intent → 按意图分发 → END
+    graph.add_edge(START, "intent")
+    graph.add_conditional_edges("intent", route_by_intent)
+    for node_name in set(INTENT_NODE_MAP.values()):
+        graph.add_edge(node_name, END)
 
-async def init_cooking_orchestrator() -> StateGraph:
-    """初始化主编排工作流"""
-    # 创建 StateGraph
-    graph = StateGraph(CookingAgentState)
-
-    # 添加节点
-    graph.add_node("route", route_node)
-    graph.add_node("cooking_advisor", cooking_advisor_node)
-
-    # 添加边
-    graph.add_edge(START, "route")
-    graph.add_edge("cooking_advisor", END)
-
-    # 编译
-    compiled_graph = graph.compile()
-    logger.info("🔧 主编排工作流初始化完毕 ✅")
-
-    return compiled_graph
+    compiled = graph.compile()
+    logger.info("🔧 主 Agent 编排器初始化完毕 ✅")
+    return compiled
