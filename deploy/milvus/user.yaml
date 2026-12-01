@@ -1,6 +1,6 @@
 credential:
   dashscope_apikey:
-    apikey: sk-your-dashscope-api-key-here
+    apikey: ***REMOVED***
 
 function:
   rerank:
