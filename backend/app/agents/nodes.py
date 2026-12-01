@@ -3,6 +3,8 @@
 """
 from langchain.chat_models import init_chat_model
 from langchain_core.messages import AIMessage
+from langgraph.types import interrupt
+from pydantic import BaseModel, Field
 
 from app.agents.schemas import AgentState, Intent
 from app.core.config import settings
@@ -24,8 +26,9 @@ RAG_QA_PROMPT = """你是 CookAI，一个专业的厨房 AI 助手。基于下�
 
 ## 要求
 1. 严格依据资料回答，资料里没有的信息不要编造
-2. 回答步骤类问题时条理清晰，保留关键的用量、火候、时间
-3. 资料与问题无关时，明说"知识库里没有相关内容"
+2. 使用 Markdown 格式回答（步骤用有序列表、要点用无序列表、对比用表格）
+3. 回答步骤类问题时条理清晰，保留关键的用量、火候、时间
+4. 资料与问题无关时，明说"知识库里没有相关内容"
 
 ## 菜谱资料
 {context}"""
@@ -64,8 +67,18 @@ def _format_docs(docs) -> str:
     return "\n\n".join(parts)
 
 
-async def _generate(prompt: str, query: str) -> str:
-    """调用 LLM 生成回复"""
+async def _generate(prompt: str, query: str, user_id: str | None = None) -> str:
+    """调用 LLM 生成回复（有 user_id 时注入长期偏好记忆）"""
+    if user_id:
+        from uuid import UUID
+        from app.modules.memory.service import get_preferences_text
+        try:
+            preferences = await get_preferences_text(UUID(user_id))
+            if preferences:
+                prompt = f"{prompt}\n\n{preferences}"
+        except Exception:
+            pass  # 记忆读取失败不影响主流程
+
     response = await _model.ainvoke([
         ("system", prompt),
         ("human", query),
@@ -95,7 +108,9 @@ async def rag_qa_node(state: AgentState) -> dict:
     if not context.strip():
         return {"messages": [AIMessage(content=FALLBACK_MESSAGE)]}
 
-    answer = await _generate(RAG_QA_PROMPT.format(context=context), query)
+    answer = await _generate(
+        RAG_QA_PROMPT.format(context=context), query, user_id=state.get("user_id")
+    )
     return {"messages": [AIMessage(content=answer)]}
 
 
@@ -112,7 +127,11 @@ async def ingredient_search_node(state: AgentState) -> dict:
             content=f"知识库里暂时没有找到用 {'、'.join(ingredients)} 做的菜，换些食材试试？"
         )]}
 
-    answer = await _generate(INGREDIENT_PROMPT.format(context=_format_docs(docs)), state["resolved_query"])
+    answer = await _generate(
+        INGREDIENT_PROMPT.format(context=_format_docs(docs)),
+        state["resolved_query"],
+        user_id=state.get("user_id"),
+    )
     return {"messages": [AIMessage(content=answer)]}
 
 
@@ -126,8 +145,60 @@ async def recommend_node(state: AgentState) -> dict:
     if not docs:
         return {"messages": [AIMessage(content="暂时没有找到合适的推荐，可以说说想吃什么口味或分类吗？")]}
 
-    answer = await _generate(RECOMMEND_PROMPT.format(context=_format_docs(docs)), query)
+    answer = await _generate(
+        RECOMMEND_PROMPT.format(context=_format_docs(docs)), query, user_id=state.get("user_id")
+    )
     return {"messages": [AIMessage(content=answer)]}
+
+
+class RememberExtraction(BaseModel):
+    category: str = Field(default="other", description="taste/dislike/equipment/household/goal/other")
+    content: str = Field(description="要记住的偏好，简短陈述句，不超过30字")
+
+
+_remember_extractor = None
+
+
+def _get_remember_extractor():
+    global _remember_extractor
+    if _remember_extractor is None:
+        _remember_extractor = _model.with_structured_output(RememberExtraction).with_config({
+            "tags": ["nostream"]
+        })
+    return _remember_extractor
+
+
+async def remember_node(state: AgentState) -> dict:
+    """主动记忆（Human-in-the-loop）：interrupt 暂停等待用户确认后才写入"""
+    query = state["resolved_query"]
+    user_id = state.get("user_id")
+
+    # 提取要记住的偏好（interrupt 恢复时节点会从头重跑，此步骤幂等）
+    try:
+        extraction: RememberExtraction = await _get_remember_extractor().ainvoke(
+            f"从用户的话中提取要记住的饮食偏好（简短陈述句）：{query}"
+        )
+        category, content = extraction.category, extraction.content.strip() or query
+    except Exception:
+        category, content = "other", query
+
+    # ⏸️ 中断：图在此暂停，checkpointer 保存现场，等待前端用户确认
+    decision = interrupt({
+        "type": "remember_confirm",
+        "question": "要我记住这条偏好吗？",
+        "category": category,
+        "content": content,
+    })
+
+    # ▶️ 恢复：decision 为 Command(resume=...) 传入的值
+    if isinstance(decision, dict) and decision.get("approved"):
+        if user_id:
+            from uuid import UUID
+            from app.modules.memory.service import add_memory
+            await add_memory(UUID(user_id), category, content)
+        return {"messages": [AIMessage(content=f"✅ 已记住：**{content}**\n之后生成回答时会自动参考。")]}
+
+    return {"messages": [AIMessage(content="好的，这条就不记了。")]}
 
 
 async def clarify_node(state: AgentState) -> dict:

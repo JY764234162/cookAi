@@ -17,6 +17,7 @@ class Intent(str, Enum):
     NUTRITION_QA = "nutrition_qa"            # 热量/营养属性
     INGREDIENT_SEARCH = "ingredient_search"  # 有食材能做什么
     RECIPE_RECOMMEND = "recipe_recommend"    # 推荐菜品
+    REMEMBER = "remember"                    # 主动要求记住偏好（触发人工确认中断）
     CLARIFY = "clarify"                      # 查询过模糊，需反问
     CHITCHAT = "chitchat"                    # 闲聊寒暄
     FALLBACK = "fallback"                    # 无法识别
@@ -36,6 +37,7 @@ class IntentResult(BaseModel):
 class AgentState(TypedDict, total=False):
     """LangGraph 主状态"""
     messages: Annotated[list[BaseMessage], add_messages]
+    user_id: str                   # 当前用户（用于记忆注入）
     intent: Intent                 # 本轮识别出的意图
     resolved_query: str            # 指代消解后的查询
     slots: dict                    # dish_name / ingredients / category

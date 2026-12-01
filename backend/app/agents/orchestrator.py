@@ -18,6 +18,7 @@ INTENT_NODE_MAP = {
     Intent.NUTRITION_QA: "rag_qa",
     Intent.INGREDIENT_SEARCH: "ingredient_search",
     Intent.RECIPE_RECOMMEND: "recommend",
+    Intent.REMEMBER: "remember",
     Intent.CLARIFY: "clarify",
     Intent.CHITCHAT: "chitchat",
     Intent.FALLBACK: "fallback",
@@ -55,8 +56,13 @@ def route_by_intent(state: AgentState) -> str:
     return INTENT_NODE_MAP.get(state.get("intent", Intent.FALLBACK), "fallback")
 
 
-def build_orchestrator():
-    """构建并编译主 StateGraph"""
+def build_orchestrator(checkpointer=None):
+    """构建并编译主 StateGraph
+
+    Args:
+        checkpointer: LangGraph checkpointer（如 AsyncPostgresSaver），
+                      传入后会话状态按 thread_id 持久化；None 为无状态
+    """
     graph = StateGraph(AgentState)
 
     # 节点
@@ -64,6 +70,7 @@ def build_orchestrator():
     graph.add_node("rag_qa", nodes.rag_qa_node)
     graph.add_node("ingredient_search", nodes.ingredient_search_node)
     graph.add_node("recommend", nodes.recommend_node)
+    graph.add_node("remember", nodes.remember_node)
     graph.add_node("clarify", nodes.clarify_node)
     graph.add_node("chitchat", nodes.chitchat_node)
     graph.add_node("fallback", nodes.fallback_node)
@@ -74,6 +81,6 @@ def build_orchestrator():
     for node_name in set(INTENT_NODE_MAP.values()):
         graph.add_edge(node_name, END)
 
-    compiled = graph.compile()
+    compiled = graph.compile(checkpointer=checkpointer)
     logger.info("🔧 主 Agent 编排器初始化完毕 ✅")
     return compiled
