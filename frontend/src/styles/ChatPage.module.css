@@ -1,43 +1,86 @@
-/* ChatPage 样式 */
-.header {
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  color: white;
+/* ChatPage 样式：左右两栏布局 */
+.page {
   display: flex;
-  align-items: center;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  height: 100dvh;
+  background: #f7f7f5;
 }
 
-.logo {
-  font-size: 20px;
-  font-weight: bold;
+/* ===== 左侧栏 ===== */
+.sidebar {
+  width: 260px;
+  flex-shrink: 0;
+  background: #f2f1ee;
+  border-right: 1px solid #e8e6e3;
   display: flex;
-  align-items: center;
+  flex-direction: column;
 }
 
-.content {
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 18px 16px 12px;
+}
+
+.brandIcon {
+  font-size: 24px;
+  line-height: 1;
+}
+
+.brandName {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  background: linear-gradient(135deg, #f97316 0%, #dc2626 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.sidebarFooter {
+  padding: 12px 16px;
+  font-size: 11px;
+  color: #b8b4ae;
+  border-top: 1px solid #e8e6e3;
+  flex-shrink: 0;
+}
+
+/* ===== 右侧主区 ===== */
+.main {
   flex: 1;
-  background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
-  padding: 24px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
 }
 
-.container {
-  max-width: 1000px;
-  margin: 0 auto;
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 24px;
+  background: #f7f7f5;
+  flex-shrink: 0;
 }
 
-.chatCard {
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
-  border-radius: 8px;
+.topbarTitle {
+  font-size: 15px;
+  font-weight: 600;
+  color: #333;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.footer {
-  background: #f0f2f5;
-  text-align: center;
-  padding: 24px;
-  border-top: 1px solid #d9d9d9;
+.chatArea {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
-.footer p {
-  margin: 8px 0;
-  color: #666;
+/* ===== 移动端 ===== */
+@media (max-width: 767px) {
+  .topbar {
+    padding: 10px 12px;
+  }
 }

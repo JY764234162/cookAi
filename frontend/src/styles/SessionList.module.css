@@ -1,0 +1,84 @@
+/* 会话列表样式（浅灰侧栏风格） */
+.sessionList {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.newButtonWrap {
+  padding: 4px 12px 8px;
+}
+
+.list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 8px 12px;
+}
+
+.group {
+  margin-bottom: 8px;
+}
+
+.groupLabel {
+  padding: 8px 10px 4px;
+  font-size: 12px;
+  color: #999;
+}
+
+.empty {
+  padding: 16px 10px;
+  font-size: 12px;
+  color: #b8b4ae;
+}
+
+.sessionItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  margin-bottom: 2px;
+  transition: background 0.15s;
+}
+
+.sessionItem:hover {
+  background: rgba(0, 0, 0, 0.05);
+}
+
+.sessionItem.active {
+  background: rgba(0, 0, 0, 0.08);
+}
+
+.sessionIcon {
+  color: #999;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.sessionTitle {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  color: #333;
+}
+
+/* 「更多」按钮默认隐藏，悬停行时显示 */
+.moreButton {
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.sessionItem:hover .moreButton {
+  opacity: 1;
+}
+
+/* 移动端：无 hover，常显 */
+@media (max-width: 767px) {
+  .moreButton {
+    opacity: 1;
+  }
+}

@@ -3,9 +3,38 @@
  */
 import axios, { AxiosInstance } from 'axios'
 
-interface ChatRequest {
-  message: string
-  stream?: boolean
+/** 生成会话 ID（优先浏览器原生 randomUUID） */
+const genSessionId = (): string =>
+  typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `sess-${Date.now()}-${Math.random().toString(36).slice(2)}`
+
+const TOKEN_KEY = 'cookai_token'
+const USER_KEY = 'cookai_user'
+
+export interface UserInfo {
+  id: string
+  username: string
+  nickname: string
+}
+
+export interface MemoryInfo {
+  id: string
+  category: string
+  content: string
+  created_at: string
+}
+
+export interface SessionInfo {
+  id: string
+  title: string
+  created_at: string
+  updated_at: string
+}
+
+export interface HistoryMessage {
+  role: 'user' | 'assistant'
+  content: string
 }
 
 interface ChatResponse {
@@ -15,66 +44,245 @@ interface ChatResponse {
 
 class CookAIService {
   private client: AxiosInstance
+  private sessionId: string
 
   constructor() {
     this.client = axios.create({
       baseURL: '/api',
-      timeout: 30000,
+      timeout: 60000,
       headers: {
         'Content-Type': 'application/json',
       },
     })
+
+    // 请求拦截：自动带 JWT
+    this.client.interceptors.request.use((config) => {
+      const token = this.token
+      if (token) {
+        config.headers.Authorization = `Bearer ${token}`
+      }
+      return config
+    })
+
+    // 响应拦截：401 → 清登录态跳登录页
+    this.client.interceptors.response.use(
+      (response) => response,
+      (error) => {
+        if (error.response?.status === 401) {
+          this.clearAuth()
+          if (window.location.pathname !== '/login') {
+            window.location.href = '/login'
+          }
+        }
+        return Promise.reject(error)
+      }
+    )
+
+    // 会话 ID 优先级：URL ?session_id= > localStorage > 新生成
+    const fromUrl = new URLSearchParams(window.location.search).get('session_id')
+    this.sessionId =
+      fromUrl || localStorage.getItem('cookai_session_id') || genSessionId()
+    localStorage.setItem('cookai_session_id', this.sessionId)
+  }
+
+  // ============ 认证 ============
+
+  get token(): string | null {
+    return localStorage.getItem(TOKEN_KEY)
+  }
+
+  get currentUser(): UserInfo | null {
+    const raw = localStorage.getItem(USER_KEY)
+    return raw ? JSON.parse(raw) : null
+  }
+
+  get isLoggedIn(): boolean {
+    return this.token !== null
+  }
+
+  private saveAuth(token: string, user: UserInfo): void {
+    localStorage.setItem(TOKEN_KEY, token)
+    localStorage.setItem(USER_KEY, JSON.stringify(user))
+  }
+
+  clearAuth(): void {
+    localStorage.removeItem(TOKEN_KEY)
+    localStorage.removeItem(USER_KEY)
+  }
+
+  async login(username: string, password: string): Promise<UserInfo> {
+    const { data } = await this.client.post<{ token: string; user: UserInfo }>(
+      '/auth/login',
+      { username, password }
+    )
+    this.saveAuth(data.token, data.user)
+    return data.user
+  }
+
+  async register(username: string, password: string, nickname: string): Promise<UserInfo> {
+    const { data } = await this.client.post<{ token: string; user: UserInfo }>(
+      '/auth/register',
+      { username, password, nickname }
+    )
+    this.saveAuth(data.token, data.user)
+    return data.user
+  }
+
+  logout(): void {
+    this.clearAuth()
+    window.location.href = '/login'
+  }
+
+  get currentSessionId(): string {
+    return this.sessionId
+  }
+
+  /** 切换当前会话（同步 localStorage 和 URL 参数） */
+  setSessionId(id: string): void {
+    this.sessionId = id
+    localStorage.setItem('cookai_session_id', id)
+
+    const url = new URL(window.location.href)
+    url.searchParams.set('session_id', id)
+    window.history.replaceState(null, '', url)
+  }
+
+  /** 开启新会话（生成新 ID，首轮消息发送时后端自动建档） */
+  resetSession(): string {
+    this.setSessionId(genSessionId())
+    return this.sessionId
   }
 
   /**
-   * 发送聊天消息
+   * 发送聊天消息（非流式，等待完整回复）
    */
   async sendMessage(message: string): Promise<string> {
     const response = await this.client.post<ChatResponse>('/cook-chat/message', {
       message,
+      session_id: this.sessionId,
       stream: false,
     })
     return response.data.reply
   }
 
   /**
-   * 流式发送聊天消息
+   * 流式发送聊天消息（裸文本流，fetch + ReadableStream），逐 chunk 回调
    */
-  async streamMessage(message: string, onChunk: (chunk: string) => void): Promise<void> {
-    const response = await this.client.post('/cook-chat/message/stream', {
-      message,
-      stream: true,
-    }, {
-      responseType: 'stream',
+  async streamMessage(message: string, onChunk: (text: string) => void): Promise<void> {
+    const response = await fetch('/api/cook-chat/message/stream', {
+      method: 'POST',
       headers: {
-        'Accept': 'text/event-stream',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.token ?? ''}`,
       },
+      body: JSON.stringify({
+        message,
+        session_id: this.sessionId,
+        stream: true,
+      }),
     })
 
-    return new Promise((resolve, reject) => {
-      const reader = new ReadableStream({
-        start(controller) {
-          const lines = response.data.toString().split('\n')
-          lines.forEach(line => {
-            if (line.startsWith('data: ')) {
-              const chunk = line.slice(6)
-              if (chunk) {
-                onChunk(chunk)
-              }
-            }
-          })
-          controller.close()
-          resolve()
-        },
-      })
+    if (response.status === 401) {
+      this.clearAuth()
+      window.location.href = '/login'
+      return
+    }
 
-      reader.getReader().read().catch(reject)
-    })
+    if (!response.ok || !response.body) {
+      throw new Error(`流式请求失败: ${response.status}`)
+    }
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      // stream: true 处理多字节 UTF-8 字符跨 chunk 的情况
+      onChunk(decoder.decode(value, { stream: true }))
+    }
   }
 
-  /**
-   * 健康检查
-   */
+  // ============ 会话管理 ============
+
+  /** 会话列表（按最近活跃排序） */
+  async getSessions(): Promise<SessionInfo[]> {
+    const response = await this.client.get<SessionInfo[]>('/cook-chat/sessions')
+    return response.data
+  }
+
+  /** 会话历史消息 */
+  async getMessages(sessionId: string): Promise<HistoryMessage[]> {
+    const response = await this.client.get<{ messages: HistoryMessage[] }>(
+      `/cook-chat/sessions/${sessionId}/messages`
+    )
+    return response.data.messages
+  }
+
+  /** 重命名会话 */
+  async renameSession(sessionId: string, title: string): Promise<boolean> {
+    const response = await this.client.patch<{ status: string }>(
+      `/cook-chat/sessions/${sessionId}`,
+      { title }
+    )
+    return response.data.status === 'success'
+  }
+
+  /** 删除会话（含消息历史） */
+  async deleteSession(sessionId: string): Promise<void> {
+    await this.client.delete(`/cook-chat/sessions/${sessionId}`)
+  }
+
+  // ============ 中断（Human-in-the-loop）============
+
+  /** 查询会话是否有待确认的中断 */
+  async getPendingInterrupt(
+    sessionId: string
+  ): Promise<{ interrupted: boolean; payload: { question: string; content: string; category: string } | null }> {
+    const { data } = await this.client.get(`/cook-chat/sessions/${sessionId}/pending-interrupt`)
+    return data
+  }
+
+  /** 恢复中断（用户确认/取消） */
+  async resumeMessage(sessionId: string, approved: boolean): Promise<string> {
+    const { data } = await this.client.post<ChatResponse>('/cook-chat/message/resume', {
+      session_id: sessionId,
+      approved,
+    })
+    return data.reply
+  }
+
+  // ============ 时光回溯 ============
+
+  /** 编辑第 messageIndex 条消息并从该 checkpoint 分叉重跑 */
+  async rollback(sessionId: string, messageIndex: number, newMessage: string): Promise<string> {
+    const { data } = await this.client.post<ChatResponse>(
+      `/cook-chat/sessions/${sessionId}/rollback`,
+      { message_index: messageIndex, new_message: newMessage }
+    )
+    return data.reply
+  }
+
+  // ============ 长期记忆 ============
+
+  /** 我的偏好记忆列表 */
+  async getMemories(): Promise<MemoryInfo[]> {
+    const { data } = await this.client.get<MemoryInfo[]>('/memory')
+    return data
+  }
+
+  /** 手动添加记忆 */
+  async addMemory(category: string, content: string): Promise<MemoryInfo> {
+    const { data } = await this.client.post<MemoryInfo>('/memory', { category, content })
+    return data
+  }
+
+  /** 删除记忆 */
+  async deleteMemory(memoryId: string): Promise<void> {
+    await this.client.delete(`/memory/${memoryId}`)
+  }
+
+  /** 健康检查 */
   async healthCheck(): Promise<boolean> {
     try {
       const response = await this.client.get('/cook-chat/health')
@@ -86,4 +294,4 @@ class CookAIService {
 }
 
 export const cookAIService = new CookAIService()
-export type { ChatRequest, ChatResponse }
+export type { ChatResponse }

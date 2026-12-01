@@ -1,101 +1,118 @@
 /**
- * 聊天主页面
+ * 聊天主页面（左右两栏布局：侧边栏 + 消息流）
  */
 import { FC, useEffect, useState } from 'react'
-import { Layout, Card, Statistic, Row, Col, Alert } from 'antd'
-import { FireOutlined, SmileOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { Grid, Drawer, Button } from 'antd'
+import { MenuOutlined } from '@ant-design/icons'
 import { ChatBox } from '@/components/ChatBox'
+import { SessionList } from '@/components/SessionList'
+import { UserPanel } from '@/components/UserPanel'
+import { useChatStore, Message } from '@/hooks/useChatStore'
 import { cookAIService } from '@/services/cookAIService'
 import styles from '@/styles/ChatPage.module.css'
 
-const { Header, Content, Footer } = Layout
+const { useBreakpoint } = Grid
 
 export const ChatPage: FC = () => {
-  const [isHealthy, setIsHealthy] = useState<boolean | null>(null)
+  const screens = useBreakpoint()
+  const isMobile = !screens.md // < 768px
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const {
+    sessions,
+    currentSessionId,
+    setSessions,
+    setMessages,
+    setInitializing,
+  } = useChatStore()
 
+  // 首次加载：按 URL > localStorage 解析出的 sessionId 恢复会话（期间 ChatBox 显示加载态）
   useEffect(() => {
-    const checkHealth = async () => {
-      const healthy = await cookAIService.healthCheck()
-      setIsHealthy(healthy)
+    const restore = async () => {
+      try {
+        const list = await cookAIService.getSessions()
+        setSessions(list)
+
+        // 该会话已建档 → 恢复历史；否则保持空白新会话页
+        const target = list.find((s) => s.id === cookAIService.currentSessionId)
+        if (target) {
+          const history = await cookAIService.getMessages(target.id)
+          const messages: Message[] = history.map((m, i) => ({
+            id: `hist-${target.id}-${i}`,
+            role: m.role,
+            content: m.content,
+            timestamp: target.updated_at,
+          }))
+          setMessages(messages)
+        }
+      } catch (error) {
+        console.error('恢复会话失败:', error)
+      } finally {
+        setInitializing(false)
+      }
     }
 
-    checkHealth()
-    // 每 30 秒检查一次
-    const interval = setInterval(checkHealth, 30000)
-
-    return () => clearInterval(interval)
+    restore()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  return (
-    <Layout style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
-      {/* 顶部 */}
-      <Header className={styles.header}>
-        <div className={styles.logo}>
-          <FireOutlined style={{ fontSize: '24px', marginRight: '8px' }} />
-          <span>🍳 CookAI - 厨房助手</span>
-        </div>
-      </Header>
+  const currentTitle =
+    sessions.find((s) => s.id === currentSessionId)?.title || '新会话'
 
-      {/* 主内容 */}
-      <Content className={styles.content}>
-        <div className={styles.container}>
-          {/* 健康检查提示 */}
-          {isHealthy === false && (
-            <Alert
-              message="连接错误"
-              description="无法连接到服务器，请检查后端服务是否运行"
-              type="error"
-              showIcon
-              closable
-              style={{ marginBottom: '16px' }}
+  const sessionPanel = <SessionList onNavigate={() => setDrawerOpen(false)} />
+
+  return (
+    <div className={styles.page}>
+      {/* 左侧栏（桌面） */}
+      {!isMobile && (
+        <aside className={styles.sidebar}>
+          <div className={styles.brand}>
+            <span className={styles.brandIcon}>🍳</span>
+            <span className={styles.brandName}>CookAI</span>
+          </div>
+          {sessionPanel}
+          <UserPanel />
+        </aside>
+      )}
+
+      {/* 左侧栏（移动端抽屉） */}
+      {isMobile && (
+        <Drawer
+          placement="left"
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          width={280}
+          styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column' } }}
+          closable={false}
+        >
+          <div className={styles.brand}>
+            <span className={styles.brandIcon}>🍳</span>
+            <span className={styles.brandName}>CookAI</span>
+          </div>
+          {sessionPanel}
+          <UserPanel />
+        </Drawer>
+      )}
+
+      {/* 右侧主区 */}
+      <main className={styles.main}>
+        {/* 顶部条 */}
+        <div className={styles.topbar}>
+          {isMobile && (
+            <Button
+              type="text"
+              icon={<MenuOutlined />}
+              onClick={() => setDrawerOpen(true)}
+              aria-label="会话列表"
             />
           )}
-
-          {/* 功能卡片 */}
-          <Row gutter={16} style={{ marginBottom: '24px' }}>
-            <Col xs={24} sm={8}>
-              <Card>
-                <Statistic
-                  title="菜谱库"
-                  value={375}
-                  prefix={<SmileOutlined />}
-                  valueStyle={{ color: '#1890ff' }}
-                />
-              </Card>
-            </Col>
-            <Col xs={24} sm={8}>
-              <Card>
-                <Statistic
-                  title="烹饪技巧"
-                  value={19}
-                  prefix={<ThunderboltOutlined />}
-                  valueStyle={{ color: '#faad14' }}
-                />
-              </Card>
-            </Col>
-            <Col xs={24} sm={8}>
-              <Card>
-                <Statistic
-                  title="服务状态"
-                  value={isHealthy ? '在线' : '离线'}
-                  valueStyle={{ color: isHealthy ? '#52c41a' : '#ff4d4f' }}
-                />
-              </Card>
-            </Col>
-          </Row>
-
-          {/* 聊天框 */}
-          <Card className={styles.chatCard}>
-            <ChatBox />
-          </Card>
+          <span className={styles.topbarTitle}>{currentTitle}</span>
         </div>
-      </Content>
 
-      {/* 页脚 */}
-      <Footer className={styles.footer}>
-        <p>CookAI © 2024 - 基于 RAG 的烹饪AI助手</p>
-        <p>使用 LangGraph + Milvus + DeepSeek LLM</p>
-      </Footer>
-    </Layout>
+        {/* 消息流 + 输入框 */}
+        <div className={styles.chatArea}>
+          <ChatBox />
+        </div>
+      </main>
+    </div>
   )
 }
