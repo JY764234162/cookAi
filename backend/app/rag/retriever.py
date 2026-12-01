@@ -3,7 +3,6 @@ RAG 检索器：混合召回（稠密 + 稀疏向量）+ 可配置 Rerank（Milv
 参考 hm-insurance 的实现
 """
 import asyncio
-import re
 from typing import Optional
 
 import httpx
@@ -68,7 +67,7 @@ class CookingRetriever:
         """混合检索统一入口，按 RERANK_PROVIDER 走不同重排路径"""
         provider = settings.rag.rerank_provider.lower()
 
-        # milvus 模式：重排下推给 Milvus 服务端；ollama 模式：先取回候选再本地打分
+        # milvus 模式：重排下推给 Milvus 服务端；ollama 模式：先取回候选再本地重排
         milvus_rerank = use_rerank and provider == "milvus"
         ollama_rerank = use_rerank and provider == "ollama"
 
@@ -93,29 +92,59 @@ class CookingRetriever:
         docs: list[Document],
         k: int,
     ) -> list[Document]:
-        """用本地 Ollama LLM 对候选文档打分重排（0-10 分，并发 4）"""
+        """Qwen3-Reranker 重排：取 yes token 的概率作为相关性分数（并发 4）
+
+        通过 Ollama OpenAI 兼容端点请求 logprobs；若端点不支持 logprobs，
+        退化为 yes/no 硬标签（同分时保持混合检索原顺序）。
+        """
+        import math
+
         semaphore = asyncio.Semaphore(4)
+        base_url = settings.rag.ollama_base_url
 
         async def score(client: httpx.AsyncClient, doc: Document) -> float:
-            prompt = (
-                "评估文档与查询的相关程度，只输出一个 0-10 的数字，不要输出其他内容。\n\n"
-                f"查询：{query}\n\n文档：{doc.page_content[:500]}\n\n相关性得分："
-            )
             async with semaphore:
                 try:
                     resp = await client.post(
-                        f"{settings.rag.ollama_base_url}/api/generate",
+                        f"{base_url}/v1/chat/completions",
                         json={
                             "model": settings.rag.rerank_model,
-                            "prompt": prompt,
-                            "stream": False,
-                            "options": {"temperature": 0, "num_predict": 8},
+                            "messages": [
+                                {
+                                    "role": "system",
+                                    "content": 'Judge whether the Document meets the requirements based on the Query and the Instruct provided. Note that the answer can only be "yes" or "no".',
+                                },
+                                {
+                                    "role": "user",
+                                    "content": (
+                                        "<Instruct>: 给定一个烹饪问题，判断文档是否能回答该问题\n"
+                                        f"<Query>: {query}\n"
+                                        f"<Document>: {doc.page_content[:500]}"
+                                    ),
+                                },
+                            ],
+                            "max_tokens": 1,
+                            "temperature": 0,
+                            "logprobs": True,
+                            "top_logprobs": 20,
                         },
                         timeout=30,
                     )
-                    text = resp.json().get("response", "")
-                    match = re.search(r"\d+(?:\.\d+)?", text)
-                    return float(match.group()) if match else 0.0
+                    choice = resp.json()["choices"][0]
+
+                    # 优先：从 top_logprobs 取 yes 的概率（连续分数，区分度好）
+                    try:
+                        top_logprobs = choice["logprobs"]["content"][0]["top_logprobs"]
+                        for token_info in top_logprobs:
+                            if token_info["token"].strip().lower() == "yes":
+                                return math.exp(token_info["logprob"])
+                    except (KeyError, IndexError, TypeError):
+                        pass
+
+                    # 退化：硬标签（yes=1 / no=0，同分保持原检索顺序）
+                    text = (choice.get("message", {}).get("content") or "").strip().lower()
+                    return 1.0 if "yes" in text else 0.0
+
                 except Exception as e:
                     logger.warning(f"Ollama rerank 打分失败: {e}")
                     return 0.0
@@ -123,8 +152,12 @@ class CookingRetriever:
         async with httpx.AsyncClient() as client:
             scores = await asyncio.gather(*(score(client, doc) for doc in docs))
 
+        # sorted 稳定排序：同分时保持混合检索的原始相关性顺序
         ranked = sorted(zip(docs, scores), key=lambda pair: pair[1], reverse=True)
-        logger.info(f"✅ Ollama rerank 完成（{settings.rag.rerank_model}），top 分数: {[s for _, s in ranked[:k]]}")
+        logger.info(
+            f"✅ Qwen3-Reranker 重排完成（{settings.rag.rerank_model}），"
+            f"top 分数: {[round(s, 3) for _, s in ranked[:k]]}"
+        )
         return [doc for doc, _ in ranked[:k]]
 
     # ============ 业务检索 ============
