@@ -5,11 +5,13 @@ RAG 管道：将菜品和技巧文档入库到 Milvus（子块）和 PostgreSQL�
 from typing import Optional
 from pathlib import Path
 from uuid import uuid4
+from concurrent.futures import ThreadPoolExecutor
 from langchain_text_splitters import (
     MarkdownHeaderTextSplitter,
     RecursiveCharacterTextSplitter,
 )
 from langchain_community.embeddings import DashScopeEmbeddings, OllamaEmbeddings
+from langchain_core.embeddings import Embeddings
 from langchain_milvus import Milvus, BM25BuiltInFunction
 from langchain_core.documents import Document
 from pymilvus import MilvusClient
@@ -24,14 +26,32 @@ from app.infra.database import AsyncSessionFactory
 logger = get_logger(__name__)
 
 
+class ConcurrentEmbeddings(Embeddings):
+    """并发 embedding 包装器：Ollama 逐条串行太慢，用线程池并发请求"""
+
+    def __init__(self, base: Embeddings, max_workers: int = 4):
+        self.base = base
+        self.max_workers = max_workers
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
+            return list(pool.map(self.base.embed_query, texts))
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.base.embed_query(text)
+
+
 def get_embeddings():
     """根据配置获取嵌入模型实例"""
     provider = settings.rag.embedding_provider.lower()
 
     if provider == "ollama":
-        return OllamaEmbeddings(
-            model=settings.rag.embedding_model,
-            base_url=settings.rag.ollama_base_url
+        return ConcurrentEmbeddings(
+            OllamaEmbeddings(
+                model=settings.rag.embedding_model,
+                base_url=settings.rag.ollama_base_url
+            ),
+            max_workers=4,
         )
     elif provider == "dashscope":
         return DashScopeEmbeddings(
@@ -90,10 +110,21 @@ class RAGPipeline:
             sections = self.parent_splitter.split_text(recipe.content)
 
             for section_idx, section in enumerate(sections):
+                # 取当前章节最深层的标题（h3 > h2 > h1）
+                header = (
+                    section.metadata.get("h3")
+                    or section.metadata.get("h2")
+                    or section.metadata.get("h1")
+                    or ""
+                )
+                # 子块带上「菜名-章节」前缀，保证切分后仍有上下文
+                title_prefix = f"{recipe.title}-{header}" if header else recipe.title
+
                 # 进一步递归切分子块
                 sub_children = self.child_splitter.split_documents([section])
 
                 for chunk_idx, chunk in enumerate(sub_children):
+                    chunk.page_content = f"{title_prefix}\n{chunk.page_content}"
                     # 添加元数据：parent_id、源信息、菜品元数据
                     chunk.metadata = {
                         "source": "recipe",
@@ -132,10 +163,21 @@ class RAGPipeline:
             sections = self.parent_splitter.split_text(tip.content)
 
             for section_idx, section in enumerate(sections):
+                # 取当前章节最深层的标题（h3 > h2 > h1）
+                header = (
+                    section.metadata.get("h3")
+                    or section.metadata.get("h2")
+                    or section.metadata.get("h1")
+                    or ""
+                )
+                # 子块带上「技巧名-章节」前缀，保证切分后仍有上下文
+                title_prefix = f"{tip.title}-{header}" if header else tip.title
+
                 # 进一步递归切分子块
                 sub_children = self.child_splitter.split_documents([section])
 
                 for chunk_idx, chunk in enumerate(sub_children):
+                    chunk.page_content = f"{title_prefix}\n{chunk.page_content}"
                     # 添加元数据：parent_id、源信息、技巧元数据
                     chunk.metadata = {
                         "source": "tip",
@@ -153,36 +195,48 @@ class RAGPipeline:
     def save_child_chunks(
         self,
         child_chunks: list[Document],
-        collection_name: str = None
+        collection_name: str = None,
+        batch_size: int = 50,
     ) -> str:
-        """将子块入库到 Milvus（支持混合检索：稠密 + 稀疏向量）"""
+        """将子块分批入库到 Milvus（支持混合检索：稠密 + 稀疏向量）"""
         collection_name = collection_name or settings.rag.collection_name
         try:
-            # Collection存在时，删除所有旧子块（因为菜谱可能会变化）
+            # Collection 存在时直接删除重建（菜谱可能变化，全量重建）
             if self.milvus_client.has_collection(collection_name):
-                try:
-                    self.milvus_client.delete(collection_name, f"")
-                except Exception:
-                    # 如果删除失败可能是因为 Collection 不存在或已为空，忽略
-                    pass
+                self.milvus_client.drop_collection(collection_name)
+                logger.info(f"🗑️ 已删除旧 collection: {collection_name}")
 
-            # 创建支持混合检索的 Vectorstore
-            # BM25BuiltInFunction: 稀疏向量检索（全文搜索）
-            # embedding: 稠密向量检索（语义搜索）
-            vectorstore = Milvus.from_documents(
-                documents=child_chunks,
-                embedding=self.embeddings,
-                collection_name=collection_name,
-                builtin_function=BM25BuiltInFunction(
-                    analyzer_params={"type": "chinese"}
-                ),
-                vector_field=["dense", "sparse"],
-                connection_args={"uri": settings.rag.milvus_url},
-                auto_id=True,
-            )
+            total = len(child_chunks)
+            total_batches = (total + batch_size - 1) // batch_size
+            vectorstore = None
+
+            for batch_idx in range(total_batches):
+                start = batch_idx * batch_size
+                batch = child_chunks[start:start + batch_size]
+
+                if vectorstore is None:
+                    # 第一批：创建 collection（BM25 稀疏向量 + 稠密向量）
+                    vectorstore = Milvus.from_documents(
+                        documents=batch,
+                        embedding=self.embeddings,
+                        collection_name=collection_name,
+                        builtin_function=BM25BuiltInFunction(
+                            analyzer_params={"type": "chinese"}
+                        ),
+                        vector_field=["dense", "sparse"],
+                        connection_args={"uri": settings.rag.milvus_url},
+                        auto_id=True,
+                    )
+                else:
+                    vectorstore.add_documents(batch)
+
+                logger.info(
+                    f"📦 Milvus 入库进度: 批次 {batch_idx + 1}/{total_batches}"
+                    f"（{min(start + batch_size, total)}/{total} 块）"
+                )
 
             logger.info(f"✅ 子块已入库到 Milvus collection: {collection_name}")
-            logger.info(f"   子块总数：{len(child_chunks)}")
+            logger.info(f"   子块总数：{total}")
             logger.info(f"   检索模式：混合（稠密向量 + 稀疏向量 BM25）")
             return collection_name
 
@@ -244,6 +298,10 @@ class RAGPipeline:
             vectorstore = Milvus(
                 embedding_function=self.embeddings,
                 collection_name=collection_name,
+                builtin_function=BM25BuiltInFunction(
+                    analyzer_params={"type": "chinese"}
+                ),
+                vector_field=["dense", "sparse"],
                 connection_args={"uri": settings.rag.milvus_url}
             )
 
