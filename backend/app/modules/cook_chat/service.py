@@ -2,6 +2,7 @@
 烹饪聊天服务（会话状态由 PostgreSQL checkpointer 持久化，按用户隔离）
 """
 import asyncio
+import json
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -27,6 +28,9 @@ def _thread_id(user_id: UUID, session_id: str) -> str:
 
 # 删除标记消息：被删问答对的原位置留下的占位（content 为删除条数）
 DELETION_MARKER_NAME = "__deletion__"
+
+# token 用量哨兵：流末尾追加 "\x00{json}"，前端据此分离正文与用量
+USAGE_SENTINEL = "\x00"
 
 # 后台图执行任务引用（防止被 GC 回收）
 _background_tasks: set[asyncio.Task] = set()
@@ -142,9 +146,16 @@ class CookingChatService:
         async def run_graph():
             try:
                 yielded = False
+                last_usage = None
                 async for event in self.orchestrator.astream_events(
                     inputs, config=config, version="v2",
                 ):
+                    if event["event"] == "on_chat_model_end":
+                        # 记录最近一次 LLM 调用的 token 用量（最后一次即生成节点）
+                        usage = getattr(event["data"].get("output"), "usage_metadata", None)
+                        if usage:
+                            last_usage = usage
+                        continue
                     if event["event"] != "on_chat_model_stream":
                         continue
                     if "nostream" in event.get("tags", []):
@@ -164,6 +175,13 @@ class CookingChatService:
                     if messages and isinstance(messages[-1], AIMessage):
                         stream.publish(messages[-1].content)
 
+                # 流末尾追加 token 用量（哨兵 + JSON），前端分离显示
+                if last_usage:
+                    stream.publish(USAGE_SENTINEL + json.dumps({
+                        "input_tokens": last_usage["input_tokens"],
+                        "output_tokens": last_usage["output_tokens"],
+                    }))
+
             except Exception as e:
                 logger.error(f"图执行失败: {e}")
                 stream.publish(f"抱歉，我处理时出了问题: {str(e)}")
@@ -171,7 +189,8 @@ class CookingChatService:
                 stream.finish()
                 self._active_streams.pop(thread_key, None)
                 if stream.buffer:
-                    _spawn(extract_and_save(user_id, user_message, stream.buffer))
+                    # 记忆提取只用正文，剔除用量哨兵
+                    _spawn(extract_and_save(user_id, user_message, stream.buffer.split(USAGE_SENTINEL)[0]))
 
         _spawn(run_graph())
         return stream
@@ -379,6 +398,15 @@ class CookingChatService:
                         else ("user" if isinstance(m, HumanMessage) else "assistant")
                     ),
                     "content": m.content,
+                    # AI 消息附带 token 用量（checkpoint 中持久化的 usage_metadata）
+                    "usage": (
+                        {
+                            "input_tokens": m.usage_metadata["input_tokens"],
+                            "output_tokens": m.usage_metadata["output_tokens"],
+                        }
+                        if isinstance(m, AIMessage) and m.usage_metadata
+                        else None
+                    ),
                 }
                 for m in page
                 if isinstance(m, (HumanMessage, AIMessage))

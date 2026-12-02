@@ -11,12 +11,25 @@ from langchain_core.documents import Document
 from pymilvus import Function, FunctionType
 
 from app.core.config import settings
-from app.core.logging import get_logger
+from app.core.logging import get_logger, get_rag_logger
 from app.rag.pipeline import get_embeddings
 from app.rag.repository import RecipeChunkRepository, TipChunkRepository
 from app.infra.database import AsyncSessionFactory
 
 logger = get_logger(__name__)
+rag_log = get_rag_logger()
+
+
+def _doc_brief(doc: Document) -> str:
+    """文档单行摘要：标题 | 内容预览（前 80 字，换行压平）"""
+    title = (
+        doc.metadata.get("recipe_title")
+        or doc.metadata.get("tip_title")
+        or doc.metadata.get("source")
+        or "?"
+    )
+    preview = " ".join(doc.page_content.split())[:80]
+    return f"{title} | {preview}"
 
 
 def create_rerank_function(query: str) -> Function:
@@ -81,10 +94,24 @@ class CookingRetriever:
             reranker=reranker,
         )
 
+        rag_log.info("=" * 70)
+        rag_log.info(
+            f"[输入] query={query!r} | k={k} fetch_k={fetch_k} "
+            f"rerank={provider if use_rerank else 'off'}"
+        )
+        rag_log.info(f"[召回] 混合检索候选 {len(docs)} 条（rerank 前）:")
+        for i, d in enumerate(docs, 1):
+            rag_log.info(f"  {i:>2}. {_doc_brief(d)}")
+
         if ollama_rerank and docs:
             docs = await self._ollama_rerank(query, docs, k)
 
-        return docs[:k]
+        result = docs[:k]
+        rag_log.info(f"[输出] 最终返回 {len(result)} 条:")
+        for i, d in enumerate(result, 1):
+            rag_log.info(f"  {i:>2}. {_doc_brief(d)}")
+
+        return result
 
     async def _ollama_rerank(
         self,
@@ -158,6 +185,9 @@ class CookingRetriever:
             f"✅ Qwen3-Reranker 重排完成（{settings.rag.rerank_model}），"
             f"top 分数: {[round(s, 3) for _, s in ranked[:k]]}"
         )
+        rag_log.info(f"[Rerank] Qwen3-Reranker 打分明细（{settings.rag.rerank_model}）:")
+        for doc, s in ranked:
+            rag_log.info(f"  {s:.4f} | {_doc_brief(doc)}")
         return [doc for doc, _ in ranked[:k]]
 
     # ============ 业务检索 ============
@@ -173,7 +203,10 @@ class CookingRetriever:
         try:
             docs = await self._hybrid_retrieve(query, k, fetch_k, use_rerank)
             # 过滤只返回菜品
-            return [d for d in docs if d.metadata.get("source") == "recipe"][:k]
+            filtered = [d for d in docs if d.metadata.get("source") == "recipe"][:k]
+            if len(filtered) < min(len(docs), k):
+                rag_log.info(f"[过滤] source=recipe 过滤后剩 {len(filtered)} 条（原 {len(docs)} 条）")
+            return filtered
         except Exception as e:
             logger.error(f"❌ 菜品检索失败: {e}")
             return []

@@ -17,6 +17,7 @@ _model = init_chat_model(
     settings.llm.chat_model,
     api_key=settings.llm.api_key,
     extra_body={"thinking": {"type": "disabled"}},
+    stream_usage=True,  # 流式响应末尾返回 token 用量（usage_metadata）
 )
 
 CHITCHAT_PROMPT = """你是 CookAI，一个友好的厨房 AI 助手。用户在和你闲聊。
@@ -67,8 +68,9 @@ def _format_docs(docs) -> str:
     return "\n\n".join(parts)
 
 
-async def _generate(prompt: str, query: str, user_id: str | None = None) -> str:
-    """调用 LLM 生成回复（有 user_id 时注入长期偏好记忆）"""
+async def _generate(prompt: str, query: str, user_id: str | None = None) -> AIMessage:
+    """调用 LLM 生成回复（有 user_id 时注入长期偏好记忆）。
+    返回完整 AIMessage（携带 usage_metadata，随 checkpoint 持久化 token 用量）"""
     if user_id:
         from uuid import UUID
         from app.modules.memory.service import get_preferences_text
@@ -83,7 +85,7 @@ async def _generate(prompt: str, query: str, user_id: str | None = None) -> str:
         ("system", prompt),
         ("human", query),
     ])
-    return response.content
+    return response
 
 
 async def rag_qa_node(state: AgentState) -> dict:
@@ -111,7 +113,7 @@ async def rag_qa_node(state: AgentState) -> dict:
     answer = await _generate(
         RAG_QA_PROMPT.format(context=context), query, user_id=state.get("user_id")
     )
-    return {"messages": [AIMessage(content=answer)]}
+    return {"messages": [answer]}
 
 
 async def ingredient_search_node(state: AgentState) -> dict:
@@ -132,7 +134,7 @@ async def ingredient_search_node(state: AgentState) -> dict:
         state["resolved_query"],
         user_id=state.get("user_id"),
     )
-    return {"messages": [AIMessage(content=answer)]}
+    return {"messages": [answer]}
 
 
 async def recommend_node(state: AgentState) -> dict:
@@ -148,7 +150,7 @@ async def recommend_node(state: AgentState) -> dict:
     answer = await _generate(
         RECOMMEND_PROMPT.format(context=_format_docs(docs)), query, user_id=state.get("user_id")
     )
-    return {"messages": [AIMessage(content=answer)]}
+    return {"messages": [answer]}
 
 
 class RememberExtraction(BaseModel):
@@ -213,7 +215,7 @@ async def clarify_node(state: AgentState) -> dict:
 async def chitchat_node(state: AgentState) -> dict:
     """闲聊：LLM 简短回复，引导回做菜话题"""
     answer = await _generate(CHITCHAT_PROMPT, state["messages"][-1].content)
-    return {"messages": [AIMessage(content=answer)]}
+    return {"messages": [answer]}
 
 
 async def fallback_node(state: AgentState) -> dict:
