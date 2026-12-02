@@ -86,3 +86,6 @@ data/
 # 编译文件
 *.pyc
 *.pyo
+
+# Milvus 真实配置含 API key，不进仓库（参考 user.yaml.example）
+deploy/milvus/user.yaml

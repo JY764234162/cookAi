@@ -1,6 +1,6 @@
 credential:
   dashscope_apikey:
-    apikey: ***REMOVED***
+    apikey: <你的 DashScope API Key>
 
 function:
   rerank:
