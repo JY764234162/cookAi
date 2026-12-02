@@ -45,3 +45,12 @@
 {"id": "bd-02", "category": "boundary", "messages": [{"role": "user", "content": "红烧肉和可乐鸡翅哪个更难做"}], "expect": {"intent": ["recipe_search", "step_qa"]}, "note": "多菜对比"}
 {"id": "bd-03", "category": "boundary", "messages": [{"role": "user", "content": "红烧肉怎么做"}, {"role": "assistant", "content": "红烧肉做法：……"}, {"role": "user", "content": "那糖色呢"}], "expect": {"intent": ["step_qa", "recipe_search"], "dish_name": "红烧肉"}, "note": "省略式追问"}
 {"id": "bd-04", "category": "boundary", "messages": [{"role": "user", "content": "火锅底料怎么炒"}], "expect": {"intent": ["recipe_search", "step_qa"], "dish_name": "火锅底料"}}
+{"id": "cs-01", "category": "cook_start", "messages": [{"role": "user", "content": "我要做红烧肉"}], "expect": {"intent": "cook_start", "dish_name": "红烧肉"}}
+{"id": "cs-02", "category": "cook_start", "messages": [{"role": "user", "content": "教我一步步做可乐鸡翅"}], "expect": {"intent": "cook_start", "dish_name": "可乐鸡翅"}}
+{"id": "cs-03", "category": "cook_start", "messages": [{"role": "user", "content": "现在开始做饭，先做番茄炒蛋"}], "expect": {"intent": "cook_start"}}
+{"id": "cc-01", "category": "cook_control", "cooking": {"recipe": "简易红烧肉", "index": 2, "steps": ["1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "messages": [{"role": "user", "content": "下一步"}], "expect": {"intent": "cook_control"}}
+{"id": "cc-02", "category": "cook_control", "cooking": {"recipe": "简易红烧肉", "index": 2, "steps": ["1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "messages": [{"role": "user", "content": "这步做完了，继续"}], "expect": {"intent": "cook_control"}}
+{"id": "cc-03", "category": "cook_control", "cooking": {"recipe": "简易红烧肉", "index": 2, "steps": ["1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "messages": [{"role": "user", "content": "上一步再说一遍"}], "expect": {"intent": "cook_control"}}
+{"id": "cc-04", "category": "cook_control", "cooking": {"recipe": "简易红烧肉", "index": 2, "steps": ["1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "messages": [{"role": "user", "content": "不做了，退出"}], "expect": {"intent": "cook_control"}}
+{"id": "cc-05", "category": "cook_control", "cooking": {"recipe": "简易红烧肉", "index": 2, "steps": ["1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "messages": [{"role": "user", "content": "这一步要开大火还是小火？"}], "expect": {"intent": "step_qa"}}
+{"id": "cc-06", "category": "cook_control", "messages": [{"role": "user", "content": "下一步"}], "expect": {"intent": "not_cook_control"}}

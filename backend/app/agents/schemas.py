@@ -17,6 +17,8 @@ class Intent(str, Enum):
     NUTRITION_QA = "nutrition_qa"            # 热量/营养属性
     INGREDIENT_SEARCH = "ingredient_search"  # 有食材能做什么
     RECIPE_RECOMMEND = "recipe_recommend"    # 推荐菜品
+    COOK_START = "cook_start"                # 开始做菜（进入分步引导模式）
+    COOK_CONTROL = "cook_control"            # 做菜模式控制（下一步/上一步/退出）
     REMEMBER = "remember"                    # 主动要求记住偏好（触发人工确认中断）
     CLARIFY = "clarify"                      # 查询过模糊，需反问
     CHITCHAT = "chitchat"                    # 闲聊寒暄
@@ -42,3 +44,4 @@ class AgentState(TypedDict, total=False):
     resolved_query: str            # 指代消解后的查询
     slots: dict                    # dish_name / ingredients / category
     clarify_count: int             # 本会话已澄清次数（最多 1 次）
+    cooking: Optional[dict]        # 做菜模式状态 {"recipe": 菜名, "steps": [...], "index": 当前步}

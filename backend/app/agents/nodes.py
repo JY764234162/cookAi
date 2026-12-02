@@ -6,6 +6,7 @@ from langchain_core.messages import AIMessage
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
+from app.agents.cooking import format_start, format_step, parse_recipe_guide
 from app.agents.schemas import AgentState, Intent
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -214,6 +215,86 @@ async def clarify_node(state: AgentState) -> dict:
     return {
         "messages": [AIMessage(content=question)],
         "clarify_count": state.get("clarify_count", 0) + 1,
+    }
+
+
+# ============ 做菜模式（分步引导）============
+
+# 控制指令关键词（cook_control 节点内确定性匹配，不再调 LLM）
+_NEXT_WORDS = ("下一步", "继续", "然后呢", "接着", "好了", "完成")
+_PREV_WORDS = ("上一步", "返回", "退一步", "回看", "上一个")
+_REPEAT_WORDS = ("重复", "再说一遍", "再来一遍", "没看清", "没听清")
+_EXIT_WORDS = ("退出", "不做了", "结束", "不学了", "先不做了")
+
+
+async def cook_start_node(state: AgentState) -> dict:
+    """开始做菜：取父块解析步骤，进入分步引导模式"""
+    slots = state.get("slots", {})
+    dish_name = slots.get("dish_name") or state["resolved_query"]
+    retriever = await get_retriever()
+
+    full_content = await retriever.get_recipe_full_content(dish_name)
+    title = dish_name
+    if not full_content:
+        # 意图给的菜名与库内标题不完全一致时，用检索结果兜底匹配
+        docs = await retriever.retrieve_recipes(dish_name, k=1)
+        if docs and docs[0].metadata.get("recipe_title"):
+            title = docs[0].metadata["recipe_title"]
+            full_content = await retriever.get_recipe_full_content(title)
+
+    if not full_content:
+        return {"messages": [AIMessage(
+            content=f"知识库里没有找到《{dish_name}》的做法，换一道菜试试？也可以说「推荐几个菜」让我帮你选。"
+        )]}
+
+    ingredients, steps = parse_recipe_guide(full_content)
+    if not steps:
+        return {"messages": [AIMessage(
+            content=f"《{title}》暂时无法解析成分步引导，你可以直接问我这道菜的做法。"
+        )]}
+
+    logger.info(f"🍳 进入做菜模式：《{title}》共 {len(steps)} 步")
+    return {
+        "messages": [AIMessage(content=format_start(title, ingredients, steps))],
+        "cooking": {"recipe": title, "steps": steps, "index": 0},
+    }
+
+
+async def cook_control_node(state: AgentState) -> dict:
+    """做菜模式控制：确定性推进/回退/退出；非控制指令按做菜中提问走 RAG 问答"""
+    cooking = state.get("cooking")
+    if not cooking or not cooking.get("steps"):
+        return {"messages": [AIMessage(
+            content="现在没有进行中的做菜任务。说「我要做红烧肉」就能开始分步引导。"
+        )]}
+
+    text = state["messages"][-1].content.strip()
+    steps, recipe = cooking["steps"], cooking["recipe"]
+    index = cooking.get("index", 0)
+
+    if any(w in text for w in _EXIT_WORDS):
+        logger.info(f"🍳 退出做菜模式：《{recipe}》")
+        return {
+            "messages": [AIMessage(content=f"已退出《{recipe}》的做菜模式。做得开心，有问题随时找我！🍳")],
+            "cooking": None,
+        }
+    if any(w in text for w in _PREV_WORDS):
+        index = max(0, index - 1)
+    elif any(w in text for w in _REPEAT_WORDS):
+        pass  # 重推当前步
+    elif any(w in text for w in _NEXT_WORDS):
+        if index + 1 >= len(steps):
+            return {"messages": [AIMessage(
+                content="已经是最后一步啦，做完就出锅！回复「退出」结束做菜模式。"
+            )]}
+        index += 1
+    else:
+        # 做菜过程中的提问（被意图分为 control 但内容是问题）：按菜谱问答处理
+        return await rag_qa_node(state)
+
+    return {
+        "messages": [AIMessage(content=format_step(recipe, steps, index))],
+        "cooking": {**cooking, "index": index},
     }
 
 

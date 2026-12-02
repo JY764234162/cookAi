@@ -18,6 +18,8 @@ INTENT_NODE_MAP = {
     Intent.NUTRITION_QA: "rag_qa",
     Intent.INGREDIENT_SEARCH: "ingredient_search",
     Intent.RECIPE_RECOMMEND: "recommend",
+    Intent.COOK_START: "cook_start",
+    Intent.COOK_CONTROL: "cook_control",
     Intent.REMEMBER: "remember",
     Intent.CLARIFY: "clarify",
     Intent.CHITCHAT: "chitchat",
@@ -27,7 +29,7 @@ INTENT_NODE_MAP = {
 
 async def intent_node(state: AgentState) -> dict:
     """意图识别节点：分类 + 槽位 + 指代消解 + 澄清判断"""
-    result = await router.route(state["messages"])
+    result = await router.route(state["messages"], cooking=state.get("cooking"))
 
     intent = result.intent
 
@@ -70,6 +72,8 @@ def build_orchestrator(checkpointer=None):
     graph.add_node("rag_qa", nodes.rag_qa_node)
     graph.add_node("ingredient_search", nodes.ingredient_search_node)
     graph.add_node("recommend", nodes.recommend_node)
+    graph.add_node("cook_start", nodes.cook_start_node)
+    graph.add_node("cook_control", nodes.cook_control_node)
     graph.add_node("remember", nodes.remember_node)
     graph.add_node("clarify", nodes.clarify_node)
     graph.add_node("chitchat", nodes.chitchat_node)

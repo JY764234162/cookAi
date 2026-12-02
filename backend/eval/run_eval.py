@@ -55,11 +55,17 @@ def check_intent(case: dict, result, error: str | None) -> tuple[bool, str]:
         exp_intents = [exp_intents]
 
     actual = result.intent.value
+    # 否定断言：expect.intent 中 "not_xxx" 表示意图不能为 xxx
+    negative = [e[4:] for e in exp_intents if e.startswith("not_")]
+    exp_intents = [e for e in exp_intents if not e.startswith("not_")]
+    if actual in negative:
+        return False, f"意图={actual}，不应为 {negative}"
+
     if "clarify" in exp_intents:
         # clarify 特殊：意图为 clarify 或 need_clarify=true 都算通过
         if actual != "clarify" and not result.need_clarify:
             return False, f"意图={actual} need_clarify={result.need_clarify}，期望反问"
-    elif actual not in exp_intents:
+    elif exp_intents and actual not in exp_intents:
         return False, f"意图={actual}，期望 {exp_intents}"
 
     if expect.get("dish_name"):
@@ -87,7 +93,9 @@ async def eval_intent() -> bool:
     async def run(case):
         async with sem:
             try:
-                result = await router.route(to_messages(case["messages"]))
+                result = await router.route(
+                    to_messages(case["messages"]), cooking=case.get("cooking")
+                )
                 return case, result, None
             except Exception as e:
                 return case, None, str(e)

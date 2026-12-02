@@ -45,7 +45,11 @@ cd backend
 
 ### Agent 图（agents/orchestrator.py）
 
-单次 LLM 调用完成意图识别（`intent_router.py`，结构化输出：意图 + 槽位 + 指代消解 + 澄清判断），然后按意图路由到确定性分支节点（`nodes.py`）：`rag_qa` / `ingredient_search` / `recommend` / `remember` / `clarify` / `chitchat` / `fallback`。澄清最多 1 次，之后降级为直接检索。`remember` 节点用 `interrupt()` 挂起等待人工确认（前端确认卡片）。
+单次 LLM 调用完成意图识别（`intent_router.py`，结构化输出：意图 + 槽位 + 指代消解 + 澄清判断），然后按意图路由到确定性分支节点（`nodes.py`）：`rag_qa` / `ingredient_search` / `recommend` / `cook_start` / `cook_control` / `remember` / `clarify` / `chitchat` / `fallback`。澄清最多 1 次，之后降级为直接检索。`remember` 节点用 `interrupt()` 挂起等待人工确认（前端确认卡片）。
+
+### 做菜模式（分步引导）
+
+`cook_start` 取父块解析原料清单 + 步骤列表（`agents/cooking.py`，HowToCook 章节结构统一：`## 必备原料和工具` / `## 操作`），存入 state 的 `cooking` 字段（recipe/steps/index）；`cook_control` 确定性推进/回退/退出（关键词匹配，不调 LLM），非控制指令降级为 `rag_qa`。意图识别时 `cooking` 状态注入 prompt，用于区分流程指令与做菜中提问。
 
 ### 会话状态与流式（modules/cook_chat/service.py）
 
