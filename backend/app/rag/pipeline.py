@@ -1,5 +1,5 @@
 """
-RAG 管道：将菜品和技巧文档入库到 Milvus（子块）和 PostgreSQL（父块）
+RAG 管道：将菜品文档入库到 Milvus（子块）和 PostgreSQL（父块）
 参考 hm-insurance 的父子块分离设计
 """
 from typing import Optional
@@ -18,9 +18,9 @@ from pymilvus import MilvusClient
 
 from app.core.config import settings
 from app.core.logging import get_logger
-from app.rag.markdown_loader import MarkdownRecipeLoader, MarkdownTipLoader
-from app.rag.models import RecipeChunk, TipChunk
-from app.rag.repository import RecipeChunkRepository, TipChunkRepository
+from app.rag.markdown_loader import MarkdownRecipeLoader
+from app.rag.models import RecipeChunk
+from app.rag.repository import RecipeChunkRepository
 from app.infra.database import AsyncSessionFactory
 
 logger = get_logger(__name__)
@@ -141,57 +141,6 @@ class RAGPipeline:
         logger.info(f"✅ 加载菜品：{len(recipes)} 道，分块后共 {len(child_chunks)} 个子块")
         return parent_chunks, child_chunks
 
-    def load_tips(self, tips_dir: Path) -> tuple[list[TipChunk], list[Document]]:
-        """加载技巧，转换为父块和子块"""
-        tips = MarkdownTipLoader.load_all_tips(tips_dir)
-        parent_chunks = []
-        child_chunks = []
-
-        for tip in tips:
-            # 1. 创建父块（完整技巧内容）
-            parent_id = str(uuid4())
-            parent = TipChunk(
-                id=parent_id,
-                tip_id=tip.title,
-                title=tip.title,
-                category=tip.category,
-                content=tip.content
-            )
-            parent_chunks.append(parent)
-
-            # 2. 按标题切分子块（两层：先按标题，再按句子）
-            sections = self.parent_splitter.split_text(tip.content)
-
-            for section_idx, section in enumerate(sections):
-                # 取当前章节最深层的标题（h3 > h2 > h1）
-                header = (
-                    section.metadata.get("h3")
-                    or section.metadata.get("h2")
-                    or section.metadata.get("h1")
-                    or ""
-                )
-                # 子块带上「技巧名-章节」前缀，保证切分后仍有上下文
-                title_prefix = f"{tip.title}-{header}" if header else tip.title
-
-                # 进一步递归切分子块
-                sub_children = self.child_splitter.split_documents([section])
-
-                for chunk_idx, chunk in enumerate(sub_children):
-                    chunk.page_content = f"{title_prefix}\n{chunk.page_content}"
-                    # 添加元数据：parent_id、源信息、技巧元数据
-                    chunk.metadata = {
-                        "source": "tip",
-                        "parent_id": parent_id,
-                        "tip_title": tip.title,
-                        "category": tip.category,
-                        "section_index": section_idx,
-                        "chunk_index": chunk_idx,
-                    }
-                    child_chunks.append(chunk)
-
-        logger.info(f"✅ 加载技巧：{len(tips)} 篇，分块后共 {len(child_chunks)} 个子块")
-        return parent_chunks, child_chunks
-
     def save_child_chunks(
         self,
         child_chunks: list[Document],
@@ -265,27 +214,6 @@ class RAGPipeline:
             logger.error(f"❌ 菜品父块入库失败: {e}")
             raise
 
-    async def save_tip_parents(
-        self,
-        parent_chunks: list[TipChunk]
-    ) -> None:
-        """将技巧父块入库到 PostgreSQL"""
-        try:
-            async with AsyncSessionFactory() as session:
-                async with session.begin():
-                    repository = TipChunkRepository(session)
-                    # 删除同名技巧的旧数据
-                    for chunk in parent_chunks:
-                        await repository.delete_by_tip_id(chunk.tip_id)
-                    # 添加新父块
-                    repository.add_all(parent_chunks)
-
-            logger.info(f"✅ 技巧父块已入库到 PostgreSQL")
-            logger.info(f"   父块总数：{len(parent_chunks)}")
-        except Exception as e:
-            logger.error(f"❌ 技巧父块入库失败: {e}")
-            raise
-
     def retrieve(
         self,
         query: str,
@@ -315,29 +243,23 @@ class RAGPipeline:
 
 async def run_full_ingest(
     howtocook_dishes_dir: Path,
-    howtocook_tips_dir: Path,
     collection_name: str = None
 ):
     """完整的入库流程：父块 → PostgreSQL，子块 → Milvus"""
     collection_name = collection_name or settings.rag.collection_name
     pipeline = RAGPipeline()
 
-    # 1. 加载菜品和技巧，分离父子块
+    # 1. 加载菜品，分离父子块
     recipe_parents, recipe_children = pipeline.load_recipes(howtocook_dishes_dir)
-    tip_parents, tip_children = pipeline.load_tips(howtocook_tips_dir)
 
-    # 2. 合并子块，入库到 Milvus
-    all_child_chunks = recipe_children + tip_children
-    pipeline.save_child_chunks(all_child_chunks, collection_name)
+    # 2. 子块入库到 Milvus
+    pipeline.save_child_chunks(recipe_children, collection_name)
 
-    # 3. 父块分别入库到 PostgreSQL
+    # 3. 父块入库到 PostgreSQL
     await pipeline.save_recipe_parents(recipe_parents)
-    await pipeline.save_tip_parents(tip_parents)
 
     logger.info(f"\n✅ 知识库构建完成！")
     logger.info(f"   菜品：{len(recipe_parents)} 道 → {len(recipe_children)} 个子块")
-    logger.info(f"   技巧：{len(tip_parents)} 篇 → {len(tip_children)} 个子块")
-    logger.info(f"   总子块数：{len(all_child_chunks)}")
     logger.info(f"   Milvus Collection：{collection_name}")
 
     return pipeline, collection_name

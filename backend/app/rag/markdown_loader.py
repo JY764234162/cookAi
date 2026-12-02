@@ -1,5 +1,5 @@
 """
-Markdown 文档加载器，用于解析菜品和技巧文档
+Markdown 文档加载器，用于解析菜品文档
 """
 from pathlib import Path
 from typing import Optional
@@ -27,15 +27,6 @@ class RecipeDocument:
             self.steps = []
         if self.tips is None:
             self.tips = []
-
-
-@dataclass
-class TipDocument:
-    """技巧文档数据结构"""
-    title: str
-    category: str
-    content: str
-    description: str = ""
 
 
 class MarkdownRecipeLoader:
@@ -118,42 +109,3 @@ class MarkdownRecipeLoader:
 
         return recipes
 
-
-class MarkdownTipLoader:
-    """加载并解析 HowToCook 技巧 markdown"""
-
-    @staticmethod
-    def load_tip(file_path: Path) -> Optional[TipDocument]:
-        """解析单个技巧 markdown 文件"""
-        try:
-            with open(file_path, 'r', encoding='utf-8') as f:
-                content = f.read()
-
-            title = file_path.stem
-            category = file_path.parent.name if file_path.parent.name != 'tips' else 'general'
-
-            # 提取简介（标题后第一段）
-            intro_match = re.search(r'# .*?\n\n(.*?)(?:\n##|$)', content, re.DOTALL)
-            description = intro_match.group(1).strip() if intro_match else ""
-
-            return TipDocument(
-                title=title,
-                category=category,
-                content=content,
-                description=description
-            )
-        except Exception as e:
-            print(f"Error loading tip {file_path}: {e}")
-            return None
-
-    @staticmethod
-    def load_all_tips(tips_dir: Path) -> list[TipDocument]:
-        """加载 tips 目录下所有技巧"""
-        tips = []
-
-        for md_file in tips_dir.rglob('*.md'):
-            tip = MarkdownTipLoader.load_tip(md_file)
-            if tip:
-                tips.append(tip)
-
-        return tips

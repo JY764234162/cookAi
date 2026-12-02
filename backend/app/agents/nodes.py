@@ -63,7 +63,7 @@ def _format_docs(docs) -> str:
     """检索结果格式化为上下文"""
     parts = []
     for i, doc in enumerate(docs, 1):
-        title = doc.metadata.get("recipe_title") or doc.metadata.get("tip_title") or "未知"
+        title = doc.metadata.get("recipe_title") or "未知"
         parts.append(f"【资料{i}】《{title}》\n{doc.page_content}")
     return "\n\n".join(parts)
 

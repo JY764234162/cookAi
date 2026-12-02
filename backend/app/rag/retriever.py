@@ -13,7 +13,7 @@ from pymilvus import Function, FunctionType
 from app.core.config import settings
 from app.core.logging import get_logger, get_rag_logger
 from app.rag.pipeline import get_embeddings
-from app.rag.repository import RecipeChunkRepository, TipChunkRepository
+from app.rag.repository import RecipeChunkRepository
 from app.infra.database import AsyncSessionFactory
 
 logger = get_logger(__name__)
@@ -22,12 +22,7 @@ rag_log = get_rag_logger()
 
 def _doc_brief(doc: Document) -> str:
     """文档单行摘要：标题 | 内容预览（前 80 字，换行压平）"""
-    title = (
-        doc.metadata.get("recipe_title")
-        or doc.metadata.get("tip_title")
-        or doc.metadata.get("source")
-        or "?"
-    )
+    title = doc.metadata.get("recipe_title") or doc.metadata.get("source") or "?"
     preview = " ".join(doc.page_content.split())[:80]
     return f"{title} | {preview}"
 
@@ -211,21 +206,6 @@ class CookingRetriever:
             logger.error(f"❌ 菜品检索失败: {e}")
             return []
 
-    async def retrieve_tips(
-        self,
-        query: str,
-        k: int = 3,
-        fetch_k: int = 15,
-        use_rerank: bool = True
-    ) -> list[Document]:
-        """混合检索技巧"""
-        try:
-            docs = await self._hybrid_retrieve(query, k, fetch_k, use_rerank)
-            return [d for d in docs if d.metadata.get("source") == "tip"][:k]
-        except Exception as e:
-            logger.error(f"❌ 技巧检索失败: {e}")
-            return []
-
     async def search_by_category(
         self,
         category: str,
@@ -272,21 +252,6 @@ class CookingRetriever:
             logger.error(f"❌ 获取菜品完整内容失败: {e}")
             return None
 
-    async def get_tip_full_content(
-        self,
-        tip_title: str
-    ) -> Optional[str]:
-        """获取某个技巧的完整内容（从 PostgreSQL 父块）"""
-        try:
-            async with AsyncSessionFactory() as session:
-                repository = TipChunkRepository(session)
-                parent = await repository.find_by_tip_id(tip_title)
-                return parent.content if parent else None
-
-        except Exception as e:
-            logger.error(f"❌ 获取技巧完整内容失败: {e}")
-            return None
-
     async def hybrid_search(
         self,
         query: str,
@@ -301,7 +266,6 @@ class CookingRetriever:
             stats = {
                 "total_retrieved": len(docs),
                 "recipes": len([d for d in docs if d.metadata.get("source") == "recipe"]),
-                "tips": len([d for d in docs if d.metadata.get("source") == "tip"]),
                 "rerank_provider": settings.rag.rerank_provider if use_rerank else "off",
             }
 

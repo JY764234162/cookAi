@@ -31,7 +31,7 @@ def show_results(query: str, docs: list):
         return
     for i, doc in enumerate(docs, 1):
         m = doc.metadata
-        title = m.get("recipe_title") or m.get("tip_title") or "未知"
+        title = m.get("recipe_title") or "未知"
         print(f"\n#{i} 《{title}》")
         print(f"   分类: {m.get('category')} | 来源: {m.get('source')}"
               f" | section#{m.get('section_index')} chunk#{m.get('chunk_index')}")
