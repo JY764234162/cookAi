@@ -55,7 +55,7 @@ async def main():
             collection_name=settings.rag.collection_name
         )
 
-        # 3. 父块入库 PostgreSQL（先建表：RAG_TABLE_SUFFIX 后缀表首次运行时不存在）
+        # 3. 父块入库 PostgreSQL（先建表：新环境首次运行时不存在）
         logger.info("\n3️⃣ 入库父块到 PostgreSQL...")
         await init_db()
         await pipeline.save_recipe_parents(recipe_parents)
