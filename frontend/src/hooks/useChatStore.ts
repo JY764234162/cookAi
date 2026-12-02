@@ -11,6 +11,7 @@ export interface Message {
   content: string
   timestamp: string // ISO 字符串
   usage?: TokenUsage | null // AI 消息的 token 用量
+  feedback?: 1 | -1 | null // AI 消息的用户反馈（👍/👎）
 }
 
 const PAGE_SIZE = 10 // 每页消息条数（约 5 轮对话）
@@ -33,6 +34,8 @@ interface ChatStore {
   updateMessage: (id: string, content: string) => void
   /** 流结束后回填 AI 消息的 token 用量 */
   setMessageUsage: (id: string, usage: TokenUsage) => void
+  /** 设置 AI 消息的反馈状态（👍/👎/null 取消） */
+  setMessageFeedback: (id: string, feedback: 1 | -1 | null) => void
   setMessages: (messages: Message[]) => void
   clearMessages: () => void
   setSessions: (sessions: SessionInfo[]) => void
@@ -80,6 +83,12 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     }))
   },
 
+  setMessageFeedback: (id: string, feedback: 1 | -1 | null) => {
+    set((state) => ({
+      messages: state.messages.map((m) => (m.id === id ? { ...m, feedback } : m)),
+    }))
+  },
+
   setMessages: (messages: Message[]) => {
     set({ messages })
   },
@@ -115,9 +124,13 @@ export const useChatStore = create<ChatStore>((set, get) => ({
   },
 
   loadSession: async (session: SessionInfo) => {
-    // 1. 加载最近一页历史（默认 10 条 ≈ 5 轮对话）
+    // 1. 加载最近一页历史（默认 10 条 ≈ 5 轮对话）+ 本会话反馈状态（按回答内容匹配回显）
     try {
-      const page = await cookAIService.getMessages(session.id, { limit: PAGE_SIZE })
+      const [page, feedbacks] = await Promise.all([
+        cookAIService.getMessages(session.id, { limit: PAGE_SIZE }),
+        cookAIService.getFeedback(session.id).catch(() => []),
+      ])
+      const feedbackMap = new Map(feedbacks.map((f) => [f.assistant_content, f.rating]))
       set({
         messages: page.messages.map((m, i) => ({
           id: `hist-${session.id}-${page.start + i}`,
@@ -125,6 +138,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           content: m.content,
           timestamp: session.updated_at,
           usage: m.usage ?? null,
+          feedback: (feedbackMap.get(m.content) as 1 | -1 | undefined) ?? null,
         })),
         hasMore: page.has_more,
         loadedCount: page.messages.length,

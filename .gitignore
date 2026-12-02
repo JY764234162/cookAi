@@ -89,3 +89,6 @@ data/
 
 # Milvus 真实配置含 API key，不进仓库（参考 user.yaml.example）
 deploy/milvus/user.yaml
+
+# 反馈导出产物（运行时生成）
+backend/eval/datasets/feedback_bad_cases.jsonl

@@ -31,13 +31,14 @@ cd backend
 .venv/bin/python eval/run_eval.py                        # 全部
 .venv/bin/python eval/run_eval.py intent                 # 只测意图
 .venv/bin/python eval/run_eval.py retrieval --no-rerank  # 检索对比 rerank 开关
+.venv/bin/python eval/export_feedback.py                 # 导出用户点踩的 bad case（人工审核后改编进数据集）
 ```
 
 ## 架构
 
 ### 后端分层（backend/app/）
 
-- `modules/`：业务模块（`auth` JWT 认证、`cook_chat` 聊天、`memory` 长期记忆、`recipe`），每个模块 router/service/models 三件套
+- `modules/`：业务模块（`auth` JWT 认证、`cook_chat` 聊天、`memory` 长期记忆、`feedback` 消息反馈、`recipe`），每个模块 router/service/models 三件套
 - `agents/`：LangGraph 主 Agent
 - `rag/`：检索与入库管线
 - `core/`：配置（pydantic-settings，全部走 `.env`）、日志

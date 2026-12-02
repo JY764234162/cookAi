@@ -354,6 +354,29 @@ class CookAIService {
     return data.reply
   }
 
+  // ============ 消息反馈（👍/👎）============
+
+  /** 提交反馈：rating 1=👍 / -1=👎 / 0=取消 */
+  async setFeedback(
+    sessionId: string,
+    payload: {
+      user_content: string
+      assistant_content: string
+      rating: 1 | -1 | 0
+      reason?: string
+    }
+  ): Promise<void> {
+    await this.client.post('/feedback', { session_id: sessionId, ...payload })
+  }
+
+  /** 会话的全部反馈（加载历史时回显状态） */
+  async getFeedback(
+    sessionId: string
+  ): Promise<{ assistant_content: string; rating: 1 | -1; reason: string | null }[]> {
+    const { data } = await this.client.get('/feedback', { params: { session_id: sessionId } })
+    return data
+  }
+
   // ============ 时光回溯 ============
 
   /** 按问答对删除消息（删除单位必须是完整问答对） */

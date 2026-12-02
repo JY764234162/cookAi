@@ -2,7 +2,7 @@
  * 聊天区：全宽消息流（AI 无气泡平铺）+ 底部居中大输入框
  */
 import { FC, useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
-import { Button, Checkbox, Input, Spin, Tag, Tooltip, message } from 'antd'
+import { Button, Checkbox, Input, Modal, Spin, Tag, Tooltip, message } from 'antd'
 import {
   ArrowUpOutlined,
   LoadingOutlined,
@@ -10,6 +10,10 @@ import {
   CheckOutlined,
   EditOutlined,
   DeleteOutlined,
+  LikeOutlined,
+  LikeFilled,
+  DislikeOutlined,
+  DislikeFilled,
 } from '@ant-design/icons'
 import MarkdownIt from 'markdown-it'
 import { useChatStore } from '@/hooks/useChatStore'
@@ -78,6 +82,13 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
     category: string
   } | null>(null)
   const [resuming, setResuming] = useState(false)
+  // 点踩反馈：待填原因的目标消息
+  const [dislikeTarget, setDislikeTarget] = useState<{
+    id: string
+    content: string
+    userContent: string
+  } | null>(null)
+  const [dislikeReason, setDislikeReason] = useState('')
   // 编辑历史消息（时光回溯）
   const [editing, setEditing] = useState<{ index: number; value: string } | null>(null)
   // 删除模式：按问答对勾选删除
@@ -99,6 +110,7 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
     adjustLoadedCount,
     resetLoadedCount,
     setMessageUsage,
+    setMessageFeedback,
     touchSession,
     currentSessionId,
   } = useChatStore()
@@ -347,6 +359,54 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
     }
   }
 
+  // 提交反馈：rating 0 = 取消
+  const submitFeedback = async (
+    target: { id: string; content: string },
+    userContent: string,
+    rating: 1 | -1 | 0,
+    reason?: string
+  ) => {
+    try {
+      await cookAIService.setFeedback(currentSessionId, {
+        user_content: userContent,
+        assistant_content: target.content,
+        rating,
+        reason,
+      })
+      setMessageFeedback(target.id, rating === 0 ? null : rating)
+      if (rating === -1) message.success('感谢反馈，我们会持续改进')
+    } catch (error) {
+      console.error('提交反馈失败:', error)
+      message.error('反馈提交失败，请重试')
+    }
+  }
+
+  // 👍 直接提交；👎 弹窗可补充原因；再点已选中的 = 取消
+  const handleFeedback = (
+    msg: { id: string; content: string; feedback?: 1 | -1 | null },
+    index: number,
+    rating: 1 | -1
+  ) => {
+    // 前一条用户消息作为提问快照
+    let userContent = ''
+    for (let i = index - 1; i >= 0; i--) {
+      if (messages[i].role === 'user') {
+        userContent = messages[i].content
+        break
+      }
+    }
+    if (msg.feedback === rating) {
+      submitFeedback(msg, userContent, 0)
+      return
+    }
+    if (rating === 1) {
+      submitFeedback(msg, userContent, 1)
+    } else {
+      setDislikeReason('')
+      setDislikeTarget({ id: msg.id, content: msg.content, userContent })
+    }
+  }
+
   // assistant 消息渲染为 markdown，user 消息保持纯文本
   const renderedMessages = useMemo(
     () =>
@@ -474,6 +534,22 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
                   size="small"
                   icon={copiedId === msg.id ? <CheckOutlined /> : <CopyOutlined />}
                   onClick={() => handleCopy(msg.id, msg.content)}
+                />
+              </Tooltip>
+              <Tooltip title={msg.feedback === 1 ? '取消点赞' : '有帮助'}>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={msg.feedback === 1 ? <LikeFilled /> : <LikeOutlined />}
+                  onClick={() => handleFeedback(msg, index, 1)}
+                />
+              </Tooltip>
+              <Tooltip title={msg.feedback === -1 ? '取消点踩' : '不准确'}>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={msg.feedback === -1 ? <DislikeFilled /> : <DislikeOutlined />}
+                  onClick={() => handleFeedback(msg, index, -1)}
                 />
               </Tooltip>
               <Tooltip title="删除（按问答对）">
@@ -729,6 +805,38 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
         </div>
       </div>
       )}
+
+      {/* 点踩反馈：可补充原因（跳过/关闭也会记录点踩） */}
+      <Modal
+        title="这条回答哪里有问题？"
+        open={dislikeTarget !== null}
+        okText="提交"
+        cancelText="跳过"
+        onOk={() => {
+          if (dislikeTarget) {
+            submitFeedback(
+              dislikeTarget,
+              dislikeTarget.userContent,
+              -1,
+              dislikeReason.trim() || undefined
+            )
+          }
+          setDislikeTarget(null)
+        }}
+        onCancel={() => {
+          // 跳过/关闭：不填原因也记录点踩
+          if (dislikeTarget) submitFeedback(dislikeTarget, dislikeTarget.userContent, -1)
+          setDislikeTarget(null)
+        }}
+      >
+        <TextArea
+          placeholder="可选：说说哪里不对，比如答案错误、步骤不完整……"
+          value={dislikeReason}
+          onChange={(e) => setDislikeReason(e.target.value)}
+          autoSize={{ minRows: 3, maxRows: 6 }}
+          maxLength={500}
+        />
+      </Modal>
     </div>
   )
 }

@@ -11,6 +11,7 @@ from app.infra.database import init_db, close_db
 from app.modules.cook_chat.router import router as cook_chat_router
 from app.modules.auth.router import router as auth_router
 from app.modules.memory.router import router as memory_router
+from app.modules.feedback.router import router as feedback_router
 from app.rag import RAGPipeline
 
 logger = get_logger(__name__)
@@ -75,6 +76,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(cook_chat_router)
     app.include_router(memory_router)
+    app.include_router(feedback_router)
 
     # 根路由
     @app.get("/")
