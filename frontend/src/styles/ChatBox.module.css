@@ -110,28 +110,29 @@
   color: #b8b4ae;
 }
 
-/* 用户消息：右侧气泡 */
+/* 用户消息：右侧气泡 + 下方操作区 */
 .userMessage {
   display: flex;
-  justify-content: flex-end;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.userActions {
+  display: flex;
   align-items: center;
   gap: 4px;
-}
-
-/* 编辑按钮：hover 消息行时显示 */
-.editButton {
+  margin-top: 6px;
   opacity: 0;
-  color: #b8b4ae;
   transition: opacity 0.15s;
-  flex-shrink: 0;
 }
 
-.userMessage:hover .editButton {
+.userMessage:hover .userActions {
   opacity: 1;
 }
 
+/* 移动端无 hover，常显 */
 @media (max-width: 767px) {
-  .editButton {
+  .userActions {
     opacity: 1;
   }
 }

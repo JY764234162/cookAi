@@ -25,6 +25,49 @@ interface ChatBoxProps {
 // markdown 渲染器（html: false 默认不渲染内嵌 HTML，安全）
 const md = new MarkdownIt({ linkify: true, breaks: true })
 
+// 消息时间：今天 19:10 / 昨天 19:10 / 前天 19:10 / 11月22日 19:10
+const formatMessageTime = (iso: string): string => {
+  const d = new Date(iso)
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  const now = new Date()
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const startOfDay = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  const diffDays = Math.round((startOfToday - startOfDay) / 86400000)
+  if (diffDays <= 0) return time
+  if (diffDays === 1) return `昨天 ${time}`
+  if (diffDays === 2) return `前天 ${time}`
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${time}`
+}
+
+/**
+ * 流式渲染节流：chunk 先攒进 buffer，requestAnimationFrame 每帧最多刷新一次 DOM
+ * （避免每个 chunk 都触发整段 markdown 重渲染）；finish 取消挂起帧并强制最终刷新
+ */
+const createStreamRenderer = (flush: (content: string) => void) => {
+  let buffer = ''
+  let rafId = 0
+  return {
+    push(chunk: string) {
+      buffer += chunk
+      if (!rafId) {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0
+          flush(buffer)
+        })
+      }
+    },
+    /** 取消挂起的帧并强制刷新，返回累积的完整内容 */
+    finish(): string {
+      if (rafId) {
+        cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+      flush(buffer)
+      return buffer
+    },
+  }
+}
+
 export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
   const [inputValue, setInputValue] = useState('')
   const [copiedId, setCopiedId] = useState<string | null>(null)
@@ -55,6 +98,8 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
     messageOffset,
     adjustLoadedCount,
     resetLoadedCount,
+    setMessageUsage,
+    touchSession,
     currentSessionId,
   } = useChatStore()
   const messagesEndRef = useRef<HTMLDivElement>(null)
@@ -64,16 +109,22 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
   const preserveScrollRef = useRef(false)
   // 会话初次加载标记：跳底用 instant（无动画），避免平滑滚动过程中误触发向上分页
   const isFirstScrollRef = useRef(true)
+  // 跟随滚动：true 时新内容到达自动吸底；用户向上滚动解除，滚回底部恢复
+  const followScrollRef = useRef(true)
+  // 程序触发的滚动进行中（平滑动画的中间位置不算用户离开底部）
+  const programmaticScrollRef = useRef(false)
 
-  // 切换会话后重置：下次跳底重新用 instant
+  // 切换会话后重置：下次跳底重新用 instant，并恢复跟随
   useEffect(() => {
     isFirstScrollRef.current = true
+    followScrollRef.current = true
   }, [currentSessionId])
 
-  // 自动滚动到底部（向上分页加载时跳过，由位置保持逻辑接管）
+  // 自动滚动到底部（向上分页加载时跳过；仅在跟随状态下吸底）
   useEffect(() => {
     if (preserveScrollRef.current || prevScrollHeightRef.current > 0) return
     if (initializing) return // 等会话历史加载完再跳底
+    if (!followScrollRef.current && !isFirstScrollRef.current) return
     if (isFirstScrollRef.current) {
       // 会话初次加载：等一帧布局稳定后直接瞬移到底部（无动画，避免误触发向上分页）
       isFirstScrollRef.current = false
@@ -82,14 +133,39 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
         if (el) el.scrollTop = el.scrollHeight
       })
     } else {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+      programmaticScrollRef.current = true
+      // 流式输出中即时吸底（平滑动画追不上 chunk），其余场景平滑滚动
+      messagesEndRef.current?.scrollIntoView({ behavior: loading ? 'auto' : 'smooth' })
     }
   }, [messages, loading, initializing])
+
+  // 用户滚轮/触摸时立即接管滚动（取消程序滚动标记，后续滚动事件按用户行为处理）
+  useEffect(() => {
+    const el = messagesListRef.current
+    if (!el) return
+    const onUserScroll = () => {
+      programmaticScrollRef.current = false
+    }
+    el.addEventListener('wheel', onUserScroll, { passive: true })
+    el.addEventListener('touchmove', onUserScroll, { passive: true })
+    return () => {
+      el.removeEventListener('wheel', onUserScroll)
+      el.removeEventListener('touchmove', onUserScroll)
+    }
+  }, [])
 
   // 向上滚动到上方 1/4 区域时提前加载更早一页历史（位置保持逻辑保证视口不跳动）
   const handleScroll = () => {
     const el = messagesListRef.current
     if (!el) return
+    // 跟随状态：到底部恢复跟随；非程序滚动离开底部则解除跟随
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+    if (atBottom) {
+      followScrollRef.current = true
+      programmaticScrollRef.current = false
+    } else if (!programmaticScrollRef.current) {
+      followScrollRef.current = false
+    }
     if (initializing) return // 会话恢复期间不响应
     const maxScroll = el.scrollHeight - el.clientHeight
     if (maxScroll > 0 && el.scrollTop < maxScroll / 4 && hasMore && !loadingMore && !loading) {
@@ -125,6 +201,8 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
     const text = inputValue.trim()
     if (!text || loading) return
 
+    followScrollRef.current = true // 发消息强制回到底部并恢复跟随
+    touchSession(currentSessionId) // 会话立即归入「今天」分组并置顶
     addMessage({
       id: `msg-${Date.now()}`,
       role: 'user',
@@ -145,12 +223,14 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
     // 新问答对（user + ai）将落库，计入已加载数
     adjustLoadedCount(2)
 
+    const renderer = createStreamRenderer((c) => updateMessage(aiMessageId, c))
     try {
-      let fullContent = ''
-      await cookAIService.streamMessage(text, (chunk) => {
-        fullContent += chunk
-        updateMessage(aiMessageId, fullContent)
-      })
+      await cookAIService.streamMessage(
+        text,
+        renderer.push,
+        (usage) => setMessageUsage(aiMessageId, usage)
+      )
+      const fullContent = renderer.finish()
 
       if (!fullContent) {
         updateMessage(aiMessageId, '')
@@ -165,6 +245,7 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
       onSendMessage?.(text)
     } catch (error) {
       console.error('发送消息失败:', error)
+      renderer.finish() // 取消挂起的帧，避免覆盖错误提示
       updateMessage(aiMessageId, '抱歉，请求出错了。请确认后端服务已启动后重试。')
     } finally {
       setLoading(false)
@@ -199,6 +280,7 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
     const newText = value.trim()
     setEditing(null)
     setLoading(true)
+    followScrollRef.current = true // 回溯重跑强制回到底部并恢复跟随
 
     try {
       // 本地：清空该消息之后的历史，替换为编辑后的提问 + 空占位
@@ -219,16 +301,15 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
       // 回溯后已加载数 = 窗口内保留的旧消息 + 新问答对
       resetLoadedCount(index + 2)
 
-      let fullContent = ''
+      const renderer = createStreamRenderer((c) => updateMessage(aiMessageId, c))
       await cookAIService.rollbackStream(
         cookAIService.currentSessionId,
         messageOffset + index, // 全局索引（分页后窗口内索引需加偏移）
         newText,
-        (chunk) => {
-          fullContent += chunk
-          updateMessage(aiMessageId, fullContent)
-        }
+        renderer.push,
+        (usage) => setMessageUsage(aiMessageId, usage)
       )
+      const fullContent = renderer.finish()
 
       if (!fullContent) {
         updateMessage(aiMessageId, '')
@@ -353,6 +434,14 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
     }
   }
 
+  // 最后一条用户消息索引：只有它允许编辑（编辑后其后的消息都会被清空重跑）
+  const lastUserIndex = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === 'user') return i
+    }
+    return -1
+  }, [messages])
+
   // 单条消息渲染（普通模式与删除模式共用）
   const renderMessage = (msg: (typeof renderedMessages)[number], index: number) =>
     msg.role === 'marker' ? (
@@ -361,7 +450,7 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
         <span>你删除了 {msg.content} 条消息</span>
       </div>
     ) : msg.html !== null ? (
-      /* AI 消息：全宽无气泡（流式占位期间内容为空则不渲染块） */
+      /* AI 消息：全宽无气泡（流式占位期间内容为空则不渲染块；流式输出中不显示操作区） */
       msg.content === '' ? null : (
         <div key={msg.id} className={styles.aiMessage}>
           <div
@@ -370,30 +459,36 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
             }`}
             dangerouslySetInnerHTML={{ __html: msg.html }}
           />
-          <div className={styles.messageActions}>
-            <Tooltip title={copiedId === msg.id ? '已复制' : '复制'}>
-              <Button
-                type="text"
-                size="small"
-                icon={copiedId === msg.id ? <CheckOutlined /> : <CopyOutlined />}
-                onClick={() => handleCopy(msg.id, msg.content)}
-              />
-            </Tooltip>
-            <Tooltip title="删除（按问答对）">
-              <Button
-                type="text"
-                size="small"
-                icon={<DeleteOutlined />}
-                onClick={() => setDeleteMode(true)}
-              />
-            </Tooltip>
-            <span className={styles.messageTime}>
-              {new Date(msg.timestamp).toLocaleTimeString([], {
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
-            </span>
-          </div>
+          {!(isStreaming && msg.id === lastMessage?.id) && (
+            <div className={styles.messageActions}>
+              <Tooltip title={copiedId === msg.id ? '已复制' : '复制'}>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={copiedId === msg.id ? <CheckOutlined /> : <CopyOutlined />}
+                  onClick={() => handleCopy(msg.id, msg.content)}
+                />
+              </Tooltip>
+              <Tooltip title="删除（按问答对）">
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<DeleteOutlined />}
+                  onClick={() => setDeleteMode(true)}
+                />
+              </Tooltip>
+              {msg.usage && (
+                <Tooltip
+                  title={`输入 ${msg.usage.input_tokens} / 输出 ${msg.usage.output_tokens} tokens`}
+                >
+                  <span className={styles.messageTime}>
+                    {msg.usage.input_tokens + msg.usage.output_tokens} tokens
+                  </span>
+                </Tooltip>
+              )}
+              <span className={styles.messageTime}>{formatMessageTime(msg.timestamp)}</span>
+            </div>
+          )}
         </div>
       )
     ) : editing?.index === index ? (
@@ -430,18 +525,38 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
         </div>
       </div>
     ) : (
-      /* 用户消息：右侧气泡（hover 显示编辑按钮，触发时光回溯） */
+      /* 用户消息：右侧气泡 + 下方操作区（复制/编辑/删除） */
       <div key={msg.id} className={styles.userMessage}>
-        <Tooltip title="编辑并从此处重新对话">
-          <Button
-            type="text"
-            size="small"
-            icon={<EditOutlined />}
-            className={styles.editButton}
-            onClick={() => setEditing({ index, value: msg.content })}
-          />
-        </Tooltip>
         <div className={styles.userBubble}>{msg.content}</div>
+        <div className={styles.userActions}>
+          <Tooltip title={copiedId === msg.id ? '已复制' : '复制'}>
+            <Button
+              type="text"
+              size="small"
+              icon={copiedId === msg.id ? <CheckOutlined /> : <CopyOutlined />}
+              onClick={() => handleCopy(msg.id, msg.content)}
+            />
+          </Tooltip>
+          {index === lastUserIndex && (
+            <Tooltip title="编辑并从此处重新对话">
+              <Button
+                type="text"
+                size="small"
+                icon={<EditOutlined />}
+                onClick={() => setEditing({ index, value: msg.content })}
+              />
+            </Tooltip>
+          )}
+          <Tooltip title="删除（按问答对）">
+            <Button
+              type="text"
+              size="small"
+              icon={<DeleteOutlined />}
+              onClick={() => setDeleteMode(true)}
+            />
+          </Tooltip>
+          <span className={styles.messageTime}>{formatMessageTime(msg.timestamp)}</span>
+        </div>
       </div>
     )
 

@@ -3,13 +3,14 @@
  * 消息历史以 PostgreSQL（checkpointer）为准，切换/刷新会话时从后端加载
  */
 import { create } from 'zustand'
-import { cookAIService, SessionInfo } from '@/services/cookAIService'
+import { cookAIService, SessionInfo, TokenUsage } from '@/services/cookAIService'
 
 export interface Message {
   id: string
   role: 'user' | 'assistant' | 'marker' // marker = 删除占位（content 为删除条数）
   content: string
   timestamp: string // ISO 字符串
+  usage?: TokenUsage | null // AI 消息的 token 用量
 }
 
 const PAGE_SIZE = 10 // 每页消息条数（约 5 轮对话）
@@ -30,9 +31,13 @@ interface ChatStore {
   messageOffset: number
   addMessage: (message: Message) => void
   updateMessage: (id: string, content: string) => void
+  /** 流结束后回填 AI 消息的 token 用量 */
+  setMessageUsage: (id: string, usage: TokenUsage) => void
   setMessages: (messages: Message[]) => void
   clearMessages: () => void
   setSessions: (sessions: SessionInfo[]) => void
+  /** 本地刷新会话活跃时间并置顶（发消息后立即归入「今天」分组，不等轮询） */
+  touchSession: (id: string) => void
   setCurrentSessionId: (id: string) => void
   setLoading: (loading: boolean) => void
   setInitializing: (initializing: boolean) => void
@@ -69,6 +74,12 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     }))
   },
 
+  setMessageUsage: (id: string, usage: TokenUsage) => {
+    set((state) => ({
+      messages: state.messages.map((m) => (m.id === id ? { ...m, usage } : m)),
+    }))
+  },
+
   setMessages: (messages: Message[]) => {
     set({ messages })
   },
@@ -79,6 +90,15 @@ export const useChatStore = create<ChatStore>((set, get) => ({
 
   setSessions: (sessions: SessionInfo[]) => {
     set({ sessions })
+  },
+
+  touchSession: (id: string) => {
+    set((state) => {
+      const target = state.sessions.find((s) => s.id === id)
+      if (!target) return {} // 新会话尚未建档，等轮询拉取
+      const updated = { ...target, updated_at: new Date().toISOString() }
+      return { sessions: [updated, ...state.sessions.filter((s) => s.id !== id)] }
+    })
   },
 
   setCurrentSessionId: (id: string) => {
@@ -104,6 +124,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           role: m.role,
           content: m.content,
           timestamp: session.updated_at,
+          usage: m.usage ?? null,
         })),
         hasMore: page.has_more,
         loadedCount: page.messages.length,
@@ -120,21 +141,13 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     const aiMessageId = `resume-${session.id}-${Date.now()}`
     let full = ''
     let started = false
+    let dupChecked = false
     let duplicated = false
 
-    await cookAIService.resumeStream(session.id, (chunk) => {
-      full += chunk
-      if (!started) {
-        started = true
-        set({ loading: true }) // 流活跃信号（首个回调可能是空存量）
-        // 竞态保护：刷新瞬间图刚好完成，存量已随历史落库，不再重复追加
-        const msgs = get().messages
-        const last = msgs[msgs.length - 1]
-        if (full && last?.role === 'assistant' && full.startsWith(last.content)) {
-          duplicated = true
-        }
-      }
-      if (!full || duplicated) return
+    // chunk 攒进 full，rAF 每帧最多刷新一次 DOM（避免每个 chunk 整段 markdown 重渲染）
+    let resumeRaf = 0
+    const flushResume = () => {
+      resumeRaf = 0
       set((state) => {
         const exists = state.messages.some((m) => m.id === aiMessageId)
         if (!exists) {
@@ -158,8 +171,46 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           ),
         }
       })
+    }
+
+    await cookAIService.resumeStream(session.id, (chunk) => {
+      full += chunk
+      if (!started) {
+        started = true
+        set({ loading: true }) // 流活跃信号（首个回调为空串，内容可能还没开始生成）
+      }
+      if (!full) return
+      if (!dupChecked) {
+        dupChecked = true
+        // 竞态保护：刷新瞬间图刚好完成，存量已随历史落库，不再重复追加
+        const msgs = get().messages
+        const last = msgs[msgs.length - 1]
+        if (last?.role === 'assistant' && full.startsWith(last.content)) {
+          duplicated = true
+        }
+      }
+      if (duplicated) return
+      if (!resumeRaf) {
+        resumeRaf = requestAnimationFrame(flushResume)
+      }
+    }, (usage) => {
+      // 续流结束：回填 token 用量（内容重复落库的场景由历史消息自带用量，跳过）
+      if (!full || duplicated) return
+      // 用量回调可能早于挂起的 rAF 帧：先强制刷出消息再回填，否则更新会落空
+      if (resumeRaf) {
+        cancelAnimationFrame(resumeRaf)
+        flushResume()
+      }
+      set((state) => ({
+        messages: state.messages.map((m) => (m.id === aiMessageId ? { ...m, usage } : m)),
+      }))
     })
 
+    // 流结束：取消挂起的帧并强制最终刷新
+    if (resumeRaf) {
+      cancelAnimationFrame(resumeRaf)
+      flushResume()
+    }
     if (started) {
       set({ loading: false })
     }
@@ -181,6 +232,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         role: m.role,
         content: m.content,
         timestamp: new Date().toISOString(),
+        usage: m.usage ?? null,
       }))
 
       set((state) => ({

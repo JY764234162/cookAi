@@ -1,7 +1,7 @@
 /**
  * 聊天主页面（左右两栏布局：侧边栏 + 消息流）
  */
-import { FC, useEffect, useState } from 'react'
+import { FC, useEffect, useRef, useState } from 'react'
 import { Grid, Drawer, Button } from 'antd'
 import { MenuOutlined } from '@ant-design/icons'
 import { ChatBox } from '@/components/ChatBox'
@@ -26,7 +26,12 @@ export const ChatPage: FC = () => {
   } = useChatStore()
 
   // 首次加载：按 URL > localStorage 解析出的 sessionId 恢复会话（期间 ChatBox 显示加载态）
+  // ref 守卫：StrictMode 开发模式下 effect 双执行，避免会话恢复重复请求
+  const restoredRef = useRef(false)
   useEffect(() => {
+    if (restoredRef.current) return
+    restoredRef.current = true
+
     const restore = async () => {
       try {
         const list = await cookAIService.getSessions()

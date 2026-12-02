@@ -73,9 +73,8 @@ export const SessionList: FC<SessionListProps> = ({ onNavigate }) => {
     }
   }, [setSessions])
 
-  // 定时刷新会话列表（首轮恢复由 ChatPage 负责）
+  // 定时刷新会话列表（首次拉取由 ChatPage 恢复逻辑负责，这里只轮询）
   useEffect(() => {
-    loadSessions()
     const interval = setInterval(loadSessions, 10000)
     return () => clearInterval(interval)
   }, [loadSessions])

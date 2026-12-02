@@ -32,14 +32,56 @@ export interface SessionInfo {
   updated_at: string
 }
 
+export interface TokenUsage {
+  input_tokens: number
+  output_tokens: number
+}
+
 export interface HistoryMessage {
   role: 'user' | 'assistant' | 'marker'
   content: string
+  usage?: TokenUsage | null
 }
 
 interface ChatResponse {
   reply: string
   status: string
+}
+
+/**
+ * 流解析器：正文与流末尾的 token 用量哨兵（\x00 后为 JSON）分离。
+ * 哨兵 JSON 可能跨 chunk 到达，先攒齐再在 flush 时解析。
+ */
+function makeStreamParser(
+  onChunk: (text: string) => void,
+  onUsage?: (usage: TokenUsage) => void
+) {
+  let inUsage = false
+  let usageRaw = ''
+  return {
+    feed(text: string) {
+      if (inUsage) {
+        usageRaw += text
+        return
+      }
+      const idx = text.indexOf('\u0000')
+      if (idx === -1) {
+        onChunk(text)
+        return
+      }
+      inUsage = true
+      usageRaw = text.slice(idx + 1)
+      if (idx > 0) onChunk(text.slice(0, idx))
+    },
+    flush() {
+      if (!usageRaw || !onUsage) return
+      try {
+        onUsage(JSON.parse(usageRaw))
+      } catch {
+        // 用量 JSON 不完整时忽略，不影响正文
+      }
+    },
+  }
 }
 
 export interface HistoryPage {
@@ -173,9 +215,14 @@ class CookAIService {
   }
 
   /**
-   * 流式发送聊天消息（裸文本流，fetch + ReadableStream），逐 chunk 回调
+   * 流式发送聊天消息（裸文本流，fetch + ReadableStream），逐 chunk 回调；
+   * 流末尾的 token 用量通过 onUsage 回调
    */
-  async streamMessage(message: string, onChunk: (text: string) => void): Promise<void> {
+  async streamMessage(
+    message: string,
+    onChunk: (text: string) => void,
+    onUsage?: (usage: TokenUsage) => void
+  ): Promise<void> {
     const response = await fetch('/api/cook-chat/message/stream', {
       method: 'POST',
       headers: {
@@ -199,6 +246,7 @@ class CookAIService {
       throw new Error(`流式请求失败: ${response.status}`)
     }
 
+    const parser = makeStreamParser(onChunk, onUsage)
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
 
@@ -206,8 +254,9 @@ class CookAIService {
       const { done, value } = await reader.read()
       if (done) break
       // stream: true 处理多字节 UTF-8 字符跨 chunk 的情况
-      onChunk(decoder.decode(value, { stream: true }))
+      parser.feed(decoder.decode(value, { stream: true }))
     }
+    parser.flush()
   }
 
   // ============ 会话管理 ============
@@ -249,7 +298,11 @@ class CookAIService {
    * 作为"流活跃"信号），随后实时接续增量；流结束时 resolve。
    * 无进行中的生成返回 false。
    */
-  async resumeStream(sessionId: string, onChunk: (text: string) => void): Promise<boolean> {
+  async resumeStream(
+    sessionId: string,
+    onChunk: (text: string) => void,
+    onUsage?: (usage: TokenUsage) => void
+  ): Promise<boolean> {
     const response = await fetch(`/api/cook-chat/sessions/${sessionId}/stream-resume`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${this.token ?? ''}` },
@@ -259,14 +312,20 @@ class CookAIService {
       return false
     }
 
+    // 200 响应头到达即代表流活跃：主动回调一次空串作为信号
+    // （存量为空时后端的首个空 chunk 是零字节，不会经 HTTP 传输到达前端）
+    onChunk('')
+
+    const parser = makeStreamParser(onChunk, onUsage)
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
 
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
-      onChunk(decoder.decode(value, { stream: true }))
+      parser.feed(decoder.decode(value, { stream: true }))
     }
+    parser.flush()
     return true
   }
 
@@ -308,7 +367,8 @@ class CookAIService {
     sessionId: string,
     messageIndex: number,
     newMessage: string,
-    onChunk: (text: string) => void
+    onChunk: (text: string) => void,
+    onUsage?: (usage: TokenUsage) => void
   ): Promise<void> {
     const response = await fetch(`/api/cook-chat/sessions/${sessionId}/rollback/stream`, {
       method: 'POST',
@@ -323,14 +383,16 @@ class CookAIService {
       throw new Error(`回溯请求失败: ${response.status}`)
     }
 
+    const parser = makeStreamParser(onChunk, onUsage)
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
 
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
-      onChunk(decoder.decode(value, { stream: true }))
+      parser.feed(decoder.decode(value, { stream: true }))
     }
+    parser.flush()
   }
 
   // ============ 长期记忆 ============
