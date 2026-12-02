@@ -252,11 +252,18 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
     }
   }
 
-  // 中断确认：恢复图执行
+  // 中断确认：恢复图执行（回传确认的记忆内容，后端以此为准写入）
   const handleResume = async (approved: boolean) => {
     setResuming(true)
     try {
-      const reply = await cookAIService.resumeMessage(cookAIService.currentSessionId, approved)
+      const memory = pendingInterrupt
+        ? { content: pendingInterrupt.content, category: pendingInterrupt.category }
+        : undefined
+      const reply = await cookAIService.resumeMessage(
+        cookAIService.currentSessionId,
+        approved,
+        memory
+      )
       addMessage({
         id: `msg-${Date.now()}-ai`,
         role: 'assistant',

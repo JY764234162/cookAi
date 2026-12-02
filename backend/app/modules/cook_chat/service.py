@@ -85,6 +85,15 @@ class CookingChatService:
         self._checkpointer = None
         self._checkpointer_cm = None
         self._active_streams: dict[str, _ActiveStream] = {}  # thread_id -> 进行中的生成
+        self._thread_locks: dict[str, asyncio.Lock] = {}  # thread_id -> 图执行串行锁
+
+    def _get_thread_lock(self, thread_key: str) -> asyncio.Lock:
+        """同一会话的图执行串行化（并发写同一 checkpoint 会互相覆盖状态）"""
+        lock = self._thread_locks.get(thread_key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._thread_locks[thread_key] = lock
+        return lock
 
     async def initialize(self):
         """初始化 checkpointer（PG 存会话状态）和主 Agent"""
@@ -113,13 +122,14 @@ class CookingChatService:
             config = {"configurable": {"thread_id": _thread_id(user_id, session_id)}}
 
             # 只传本轮新消息，历史消息和 clarify_count 由 checkpointer 恢复合并
-            state = await self.orchestrator.ainvoke(
-                {
-                    "messages": [HumanMessage(content=user_message)],
-                    "user_id": str(user_id),
-                },
-                config=config,
-            )
+            async with self._get_thread_lock(config["configurable"]["thread_id"]):
+                state = await self.orchestrator.ainvoke(
+                    {
+                        "messages": [HumanMessage(content=user_message)],
+                        "user_id": str(user_id),
+                    },
+                    config=config,
+                )
 
             # 图进入中断（等待人工确认）时，非流式接口无法交互，提示用户
             if await self._pending_interrupt(config):
@@ -134,7 +144,7 @@ class CookingChatService:
 
         except Exception as e:
             logger.error(f"聊天处理失败: {e}")
-            return f"抱歉，我处理时出了问题: {str(e)}"
+            return "抱歉，我处理时出了问题，请稍后再试。"
 
     def _start_graph(self, inputs: dict, config: dict, user_id: UUID, user_message: str) -> _ActiveStream:
         """启动图执行（独立后台任务 + 广播流）：与 HTTP 连接解耦，
@@ -145,49 +155,53 @@ class CookingChatService:
 
         async def run_graph():
             try:
-                yielded = False
-                last_usage = None
-                async for event in self.orchestrator.astream_events(
-                    inputs, config=config, version="v2",
-                ):
-                    if event["event"] == "on_chat_model_end":
-                        # 记录最近一次 LLM 调用的 token 用量（最后一次即生成节点）
-                        usage = getattr(event["data"].get("output"), "usage_metadata", None)
-                        if usage:
-                            last_usage = usage
-                        continue
-                    if event["event"] != "on_chat_model_stream":
-                        continue
-                    if "nostream" in event.get("tags", []):
-                        continue  # 意图分类等结构化输出不流给前端
+                # 同一会话的图执行串行：并发写同一 checkpoint 会互相覆盖状态
+                async with self._get_thread_lock(thread_key):
+                    yielded = False
+                    last_usage = None
+                    async for event in self.orchestrator.astream_events(
+                        inputs, config=config, version="v2",
+                    ):
+                        if event["event"] == "on_chat_model_end":
+                            # 记录最近一次 LLM 调用的 token 用量（最后一次即生成节点）
+                            usage = getattr(event["data"].get("output"), "usage_metadata", None)
+                            if usage:
+                                last_usage = usage
+                            continue
+                        if event["event"] != "on_chat_model_stream":
+                            continue
+                        if "nostream" in event.get("tags", []):
+                            continue  # 意图分类等结构化输出不流给前端
 
-                    chunk = event["data"]["chunk"]
-                    if chunk.content:
-                        yielded = True
-                        stream.publish(chunk.content)
+                        chunk = event["data"]["chunk"]
+                        if chunk.content:
+                            yielded = True
+                            stream.publish(chunk.content)
 
-                # fallback 等不经过 LLM 的节点没有流事件，结束后补发最终消息
-                # 注意查 thread 最新 state（rollback 传入的是带 checkpoint_id 的旧快照 config）
-                if not yielded:
-                    thread_config = {"configurable": {"thread_id": thread_key}}
-                    snapshot = await self.orchestrator.aget_state(thread_config)
-                    messages = snapshot.values.get("messages", []) if snapshot.values else []
-                    if messages and isinstance(messages[-1], AIMessage):
-                        stream.publish(messages[-1].content)
+                    # fallback 等不经过 LLM 的节点没有流事件，结束后补发最终消息
+                    # 注意查 thread 最新 state（rollback 传入的是带 checkpoint_id 的旧快照 config）
+                    if not yielded:
+                        thread_config = {"configurable": {"thread_id": thread_key}}
+                        snapshot = await self.orchestrator.aget_state(thread_config)
+                        messages = snapshot.values.get("messages", []) if snapshot.values else []
+                        if messages and isinstance(messages[-1], AIMessage):
+                            stream.publish(messages[-1].content)
 
-                # 流末尾追加 token 用量（哨兵 + JSON），前端分离显示
-                if last_usage:
-                    stream.publish(USAGE_SENTINEL + json.dumps({
-                        "input_tokens": last_usage["input_tokens"],
-                        "output_tokens": last_usage["output_tokens"],
-                    }))
+                    # 流末尾追加 token 用量（哨兵 + JSON），前端分离显示
+                    if last_usage:
+                        stream.publish(USAGE_SENTINEL + json.dumps({
+                            "input_tokens": last_usage["input_tokens"],
+                            "output_tokens": last_usage["output_tokens"],
+                        }))
 
             except Exception as e:
                 logger.error(f"图执行失败: {e}")
-                stream.publish(f"抱歉，我处理时出了问题: {str(e)}")
+                stream.publish("抱歉，我处理时出了问题，请稍后再试。")
             finally:
                 stream.finish()
-                self._active_streams.pop(thread_key, None)
+                # 同会话连发时注册表可能已被新流覆盖，只清理自己的 entry
+                if self._active_streams.get(thread_key) is stream:
+                    self._active_streams.pop(thread_key, None)
                 if stream.buffer:
                     # 记忆提取只用正文，剔除用量哨兵
                     _spawn(extract_and_save(user_id, user_message, stream.buffer.split(USAGE_SENTINEL)[0]))
@@ -229,7 +243,7 @@ class CookingChatService:
                 yield chunk
         except Exception as e:
             logger.error(f"流式聊天失败: {e}")
-            yield f"抱歉，我处理时出了问题: {str(e)}"
+            yield "抱歉，我处理时出了问题，请稍后再试。"
 
     async def _pending_interrupt(self, config: dict) -> dict | None:
         """检查图是否处于中断状态，返回 interrupt 携带的 payload"""
@@ -242,13 +256,22 @@ class CookingChatService:
         config = {"configurable": {"thread_id": _thread_id(user_id, session_id)}}
         return await self._pending_interrupt(config)
 
-    async def resume(self, user_id: UUID, session_id: str, approved: bool) -> str:
-        """恢复中断的图：Command(resume=...) 传回用户决定，返回最终 AI 回复"""
+    async def resume(
+        self,
+        user_id: UUID,
+        session_id: str,
+        approved: bool,
+        content: str | None = None,
+        category: str | None = None,
+    ) -> str:
+        """恢复中断的图：Command(resume=...) 传回用户决定，返回最终 AI 回复。
+        content/category 为用户确认时看到的内容，remember 节点以此为准写入。"""
         config = {"configurable": {"thread_id": _thread_id(user_id, session_id)}}
-        state = await self.orchestrator.ainvoke(
-            Command(resume={"approved": approved}),
-            config=config,
-        )
+        async with self._get_thread_lock(config["configurable"]["thread_id"]):
+            state = await self.orchestrator.ainvoke(
+                Command(resume={"approved": approved, "content": content, "category": category}),
+                config=config,
+            )
         return state["messages"][-1].content
 
     async def find_rollback_config(self, user_id: UUID, session_id: str, message_index: int) -> dict | None:
@@ -344,7 +367,8 @@ class CookingChatService:
             removed_count += len(group)
 
         if updates:
-            await self.orchestrator.aupdate_state(config, {"messages": updates})
+            async with self._get_thread_lock(config["configurable"]["thread_id"]):
+                await self.orchestrator.aupdate_state(config, {"messages": updates})
             logger.info(f"🗑️ 已删除 {removed_count} 条消息并留下标记 (session={session_id})")
 
         return removed_count

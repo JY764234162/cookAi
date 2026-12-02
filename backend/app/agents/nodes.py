@@ -175,7 +175,8 @@ async def remember_node(state: AgentState) -> dict:
     query = state["resolved_query"]
     user_id = state.get("user_id")
 
-    # 提取要记住的偏好（interrupt 恢复时节点会从头重跑，此步骤幂等）
+    # 提取要记住的偏好（interrupt 恢复时节点会从头重跑，提取会再执行一次；
+    # 但写入时以用户确认回传的 content 为准，重跑结果仅作兜底）
     try:
         extraction: RememberExtraction = await _get_remember_extractor().ainvoke(
             f"从用户的话中提取要记住的饮食偏好（简短陈述句）：{query}"
@@ -194,11 +195,15 @@ async def remember_node(state: AgentState) -> dict:
 
     # ▶️ 恢复：decision 为 Command(resume=...) 传入的值
     if isinstance(decision, dict) and decision.get("approved"):
+        # 优先用前端回传的、用户确认时看到的内容（恢复时节点从头重跑，
+        # 重新提取的结果可能与用户确认的不一致，不能作为写入依据）
+        final_content = (decision.get("content") or content).strip()
+        final_category = decision.get("category") or category
         if user_id:
             from uuid import UUID
             from app.modules.memory.service import add_memory
-            await add_memory(UUID(user_id), category, content)
-        return {"messages": [AIMessage(content=f"✅ 已记住：**{content}**\n之后生成回答时会自动参考。")]}
+            await add_memory(UUID(user_id), final_category, final_content)
+        return {"messages": [AIMessage(content=f"✅ 已记住：**{final_content}**\n之后生成回答时会自动参考。")]}
 
     return {"messages": [AIMessage(content="好的，这条就不记了。")]}
 

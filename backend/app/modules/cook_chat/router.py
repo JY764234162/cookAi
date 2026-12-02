@@ -44,7 +44,7 @@ async def send_message(
 
     except Exception as e:
         logger.error(f"聊天请求处理失败: {e}")
-        return ChatResponse(reply=f"处理失败: {str(e)}", status="error")
+        return ChatResponse(reply="抱歉，我处理时出了问题，请稍后再试。", status="error")
 
 
 @router.post("/message/stream")
@@ -78,7 +78,7 @@ async def stream_message(
         logger.error(f"流式聊天失败: {e}")
 
         async def error_generator():
-            yield f"抱歉，我处理时出了问题: {str(e)}"
+            yield "抱歉，我处理时出了问题，请稍后再试。"
 
         return StreamingResponse(
             error_generator(),
@@ -113,6 +113,9 @@ class ResumeRequest(BaseModel):
     """中断恢复请求"""
     session_id: str
     approved: bool
+    # remember 中断时前端回传用户确认的内容，保证写入与确认一致
+    content: str | None = None
+    category: str | None = None
 
 
 @router.get("/sessions/{session_id}/pending-interrupt")
@@ -133,7 +136,10 @@ async def resume_message(
 ) -> ChatResponse:
     """恢复中断的图执行（Command(resume=...)）"""
     service = await get_chat_service()
-    reply = await service.resume(user.id, request.session_id, request.approved)
+    reply = await service.resume(
+        user.id, request.session_id, request.approved,
+        content=request.content, category=request.category,
+    )
     return ChatResponse(reply=reply, status="success")
 
 

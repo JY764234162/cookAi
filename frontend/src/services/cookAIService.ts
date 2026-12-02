@@ -339,11 +339,17 @@ class CookAIService {
     return data
   }
 
-  /** 恢复中断（用户确认/取消） */
-  async resumeMessage(sessionId: string, approved: boolean): Promise<string> {
+  /** 恢复中断（用户确认/取消）；memory 回传用户确认的记忆内容，保证后端写入与确认一致 */
+  async resumeMessage(
+    sessionId: string,
+    approved: boolean,
+    memory?: { content: string; category: string }
+  ): Promise<string> {
     const { data } = await this.client.post<ChatResponse>('/cook-chat/message/resume', {
       session_id: sessionId,
       approved,
+      content: memory?.content,
+      category: memory?.category,
     })
     return data.reply
   }
