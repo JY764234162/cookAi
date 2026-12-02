@@ -28,10 +28,28 @@ services:
   frontend:
     build: ../frontend
     container_name: cookAI-frontend
-    ports:
-      - "${WEB_PORT:-80}:80"
+    # 不再直接对外暴露，由 caddy 统一接管 80/443
+    expose:
+      - "80"
     depends_on:
       - backend
+    restart: unless-stopped
+    networks:
+      - cookAI-net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: cookAI-caddy
+    # 宿主机 nginx 已停用，Caddy 直接接管 80/443 对外服务（自动 HTTPS）
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - cook_caddy_data:/data      # 证书持久化
+      - cook_caddy_config:/config
+    depends_on:
+      - frontend
     restart: unless-stopped
     networks:
       - cookAI-net
@@ -133,7 +151,8 @@ services:
     image: zilliz/attu:v3.0.0-beta.6
     container_name: cookAI-attu
     ports:
-      - "3000:3000"
+      # 宿主机 3000 留给 jy-admin 的 Vite 开发服务，Attu 改用 3001
+      - "3001:3000"
     environment:
       - MILVUS_ADDRESS=milvus:19530
     volumes:
@@ -151,6 +170,8 @@ volumes:
   cook_minio_data:
   cook_milvus_data:
   cook_attu-data:
+  cook_caddy_data:
+  cook_caddy_config:
 
 networks:
   cookAI-net:

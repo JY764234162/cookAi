@@ -1,0 +1,10 @@
+# CookAI 反向代理
+# 宿主机 nginx 已停用，Caddy 直接监听宿主机 80/443 对外服务；
+# 使用域名站点地址，Caddy 自动向 Let's Encrypt 申请并续期 HTTPS 证书，
+# 同时自动将 80 端口的 HTTP 请求重定向到 HTTPS。
+cookai.jy-admin.site {
+	reverse_proxy frontend:80 {
+		# 聊天接口是裸文本流式响应，禁用缓冲逐 chunk 下发
+		flush_interval -1
+	}
+}
