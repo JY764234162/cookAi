@@ -26,6 +26,7 @@ dependencies = [
     "sqlalchemy>=2.0.51",
     "structlog>=26.1.0",
     "uvicorn>=0.51.0",
+    "dashscope>=2.1.3",
 ]
 
 [[tool.uv.index]]
