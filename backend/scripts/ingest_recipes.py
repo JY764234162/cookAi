@@ -12,7 +12,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.rag import RAGPipeline
+from app.core.config import settings
 from app.core.logging import get_logger
+from app.infra.database import init_db
 
 logger = get_logger(__name__)
 
@@ -46,15 +48,16 @@ async def main():
         logger.info(f"   父块数（完整菜品）：{len(recipe_parents)}")
         logger.info(f"   子块数（切分片段）：{len(recipe_children)}")
 
-        # 2. 子块入库 Milvus
+        # 2. 子块入库 Milvus（collection 名取配置，可用 MILVUS_COLLECTION_NAME 覆盖）
         logger.info("\n2️⃣ 入库子块到 Milvus...")
         collection_name = pipeline.save_child_chunks(
             recipe_children,
-            collection_name="cooking_knowledge"
+            collection_name=settings.rag.collection_name
         )
 
-        # 3. 父块入库 PostgreSQL
+        # 3. 父块入库 PostgreSQL（先建表：RAG_TABLE_SUFFIX 后缀表首次运行时不存在）
         logger.info("\n3️⃣ 入库父块到 PostgreSQL...")
+        await init_db()
         await pipeline.save_recipe_parents(recipe_parents)
 
         # 4. 验证检索
