@@ -1,4 +1,43 @@
 services:
+  # ============ 应用服务 ============
+
+  backend:
+    build: ../backend
+    container_name: cookAI-backend
+    env_file:
+      - ../backend/.env # LLM key、embedding/rerank 等配置
+    environment:
+      # 容器网络内用服务名互访，覆盖 .env 里的 127.0.0.1
+      APP_HOST: 0.0.0.0
+      APP_PORT: 8002
+      DB_HOST: postgres
+      DB_PORT: 5432
+      MILVUS_HOST: milvus
+      MILVUS_PORT: 19530
+    ports:
+      - "${APP_PORT:-8002}:8002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      milvus:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - cookAI-net
+
+  frontend:
+    build: ../frontend
+    container_name: cookAI-frontend
+    ports:
+      - "${WEB_PORT:-80}:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+    networks:
+      - cookAI-net
+
+  # ============ 依赖服务 ============
+
   postgres:
     image: postgres:16
     container_name: cookAI-postgres
