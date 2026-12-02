@@ -1,18 +1,18 @@
 """
 RAG 数据模型：父知识块存储
 
-表名支持 RAG_TABLE_SUFFIX 环境变量后缀（导入时生效），
+表名支持 RAG_TABLE_SUFFIX 配置后缀（.env 或环境变量，导入时生效），
 用于多套 embedding 数据并存（如 recipe_chunks_dashscope），互不影响。
 """
-import os
 from uuid import UUID
 from sqlalchemy import BigInteger, String, Text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.models import Base, CreateAtMixin
+from app.core.config import settings
 
-_TABLE_SUFFIX = os.getenv("RAG_TABLE_SUFFIX", "")
+_TABLE_SUFFIX = settings.rag.table_suffix
 
 
 class RecipeChunk(Base, CreateAtMixin):

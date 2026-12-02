@@ -68,6 +68,7 @@ class RAGSettings(EnvSettings):
     dashscope_api_key: str = Field(alias="DASHSCOPE_API_KEY", default="")
     dashscope_base_url: str = Field(alias="DASHSCOPE_BASE_URL", default="https://dashscope.aliyuncs.com/api/v1")
     collection_name: str = Field(alias="MILVUS_COLLECTION_NAME", default="cooking_knowledge")
+    table_suffix: str = Field(alias="RAG_TABLE_SUFFIX", default="")  # 父块表名后缀（多 embedding 数据并存用）
     # Rerank：milvus（服务端 DashScope）/ ollama（本地 LLM 打分）/ none（关闭）
     rerank_provider: str = Field(alias="RERANK_PROVIDER", default="milvus")
     rerank_model: str = Field(alias="RERANK_MODEL", default="qwen3.7-text-rerank")
