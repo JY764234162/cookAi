@@ -1,0 +1,30 @@
+{"id": "r-01", "category": "exact_dish", "query": "红烧肉怎么做", "expected_any": ["红烧肉"], "note": "库内有南派/徽派/湖南家常红烧肉等多个变体"}
+{"id": "r-02", "category": "exact_dish", "query": "可乐鸡翅的做法", "expected_any": ["可乐鸡翅"]}
+{"id": "r-03", "category": "exact_dish", "query": "啤酒鸭怎么做", "expected_any": ["啤酒鸭"]}
+{"id": "r-04", "category": "exact_dish", "query": "宫保鸡丁", "expected_any": ["宫保鸡丁"]}
+{"id": "r-05", "category": "exact_dish", "query": "回锅肉", "expected_any": ["回锅肉"]}
+{"id": "r-06", "category": "exact_dish", "query": "水煮鱼", "expected_any": ["水煮鱼"]}
+{"id": "r-07", "category": "exact_dish", "query": "梅菜扣肉怎么做", "expected_any": ["梅菜扣肉"]}
+{"id": "r-08", "category": "exact_dish", "query": "凉拌黄瓜", "expected_any": ["凉拌黄瓜"]}
+{"id": "r-09", "category": "exact_dish", "query": "手撕包菜", "expected_any": ["手撕包菜"]}
+{"id": "r-10", "category": "exact_dish", "query": "地三鲜的做法", "expected_any": ["地三鲜"]}
+{"id": "r-11", "category": "exact_dish", "query": "提拉米苏", "expected_any": ["提拉米苏"]}
+{"id": "r-12", "category": "exact_dish", "query": "炸酱面怎么做", "expected_any": ["炸酱面"]}
+{"id": "r-13", "category": "exact_dish", "query": "扬州炒饭", "expected_any": ["扬州炒饭"]}
+{"id": "r-14", "category": "exact_dish", "query": "清蒸鲈鱼", "expected_any": ["清蒸鲈鱼"]}
+{"id": "r-15", "category": "exact_dish", "query": "新疆大盘鸡", "expected_any": ["新疆大盘鸡"]}
+{"id": "r-16", "category": "semantic", "query": "鸭肉怎么做好吃", "expected_any": ["啤酒鸭", "乡村啤酒鸭", "湘祁米夫鸭"], "note": "不给菜名，考语义召回"}
+{"id": "r-17", "category": "semantic", "query": "排骨炖汤", "expected_any": ["玉米排骨汤", "排骨山药玉米汤", "土豆炖排骨"]}
+{"id": "r-18", "category": "semantic", "query": "鸡翅的做法", "expected_any": ["可乐鸡翅", "烤鸡翅", "甜辣烤全翅"]}
+{"id": "r-19", "category": "semantic", "query": "牛肉怎么做", "expected_any": ["孜然牛肉", "小炒黄牛肉", "水煮牛肉", "尖椒炒牛肉"]}
+{"id": "r-20", "category": "semantic", "query": "蛋糕怎么做", "expected_any": ["戚风蛋糕", "微波炉蛋糕", "烤箱版巴斯克芝士蛋糕"]}
+{"id": "r-21", "category": "semantic", "query": "鸡蛋做的早餐", "expected_any": ["完美水煮蛋", "太阳蛋", "溏心蛋", "茶叶蛋", "微波炉荷包蛋", "燕麦鸡蛋饼"]}
+{"id": "r-22", "category": "semantic", "query": "夏天吃的凉菜", "expected_any": ["凉拌黄瓜", "凉拌木耳", "凉拌豆腐", "凉拌金针菇", "凉拌鸡丝", "凉拌莴笋", "凉拌油麦菜"]}
+{"id": "r-23", "category": "ingredient", "query": "番茄 鸡蛋", "expected_any": ["番茄", "西红柿"], "note": "食材反查：番茄炒蛋类"}
+{"id": "r-24", "category": "ingredient", "query": "土豆 牛肉", "expected_any": ["土豆", "牛肉"], "note": "食材反查：标题含任一食材即可"}
+{"id": "r-25", "category": "ingredient", "query": "豆腐", "expected_any": ["豆腐"]}
+{"id": "r-26", "category": "soup_staple", "query": "玉米排骨汤", "expected_any": ["玉米排骨汤", "排骨山药玉米汤"]}
+{"id": "r-27", "category": "soup_staple", "query": "小米粥怎么熬", "expected_any": ["小米粥"]}
+{"id": "r-28", "category": "soup_staple", "query": "热干面", "expected_any": ["热干面"]}
+{"id": "r-29", "category": "dessert_drink", "query": "杨枝甘露", "expected_any": ["杨枝甘露"]}
+{"id": "r-30", "category": "dessert_drink", "query": "奶茶怎么做", "expected_any": ["奶茶", "印度奶茶"]}

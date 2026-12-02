@@ -1,0 +1,47 @@
+{"id": "rs-01", "category": "recipe_search", "messages": [{"role": "user", "content": "红烧肉怎么做？"}], "expect": {"intent": "recipe_search", "dish_name": "红烧肉"}}
+{"id": "rs-02", "category": "recipe_search", "messages": [{"role": "user", "content": "可乐鸡翅的做法"}], "expect": {"intent": "recipe_search", "dish_name": "可乐鸡翅"}}
+{"id": "rs-03", "category": "recipe_search", "messages": [{"role": "user", "content": "怎么做啤酒鸭"}], "expect": {"intent": "recipe_search", "dish_name": "啤酒鸭"}}
+{"id": "rs-04", "category": "recipe_search", "messages": [{"role": "user", "content": "茶叶蛋"}], "expect": {"intent": "recipe_search", "dish_name": "茶叶蛋"}, "note": "只发菜名，无动词"}
+{"id": "rs-05", "category": "recipe_search", "messages": [{"role": "user", "content": "清蒸鲈鱼怎么蒸才嫩"}], "expect": {"intent": ["recipe_search", "step_qa"], "dish_name": "清蒸鲈鱼"}}
+{"id": "rs-06", "category": "recipe_search", "messages": [{"role": "user", "content": "推荐几个素菜"}, {"role": "assistant", "content": "推荐这几个素菜：手撕包菜、地三鲜、清炒花菜……"}, {"role": "user", "content": "手撕包菜怎么做"}], "expect": {"intent": "recipe_search", "dish_name": "手撕包菜"}, "note": "多轮：从推荐转到具体菜"}
+{"id": "sq-01", "category": "step_qa", "messages": [{"role": "user", "content": "红烧肉怎么做？"}, {"role": "assistant", "content": "红烧肉的做法：1. 五花肉切块焯水 2. 炒糖色……"}, {"role": "user", "content": "炒糖色用什么火？"}], "expect": {"intent": "step_qa", "dish_name": "红烧肉"}, "note": "多轮追问步骤细节"}
+{"id": "sq-02", "category": "step_qa", "messages": [{"role": "user", "content": "可乐鸡翅怎么做"}, {"role": "assistant", "content": "可乐鸡翅做法：鸡翅划口腌制，煎至金黄后加可乐没过鸡翅……"}, {"role": "user", "content": "中途要不要翻面"}], "expect": {"intent": "step_qa", "dish_name": "可乐鸡翅"}}
+{"id": "sq-03", "category": "step_qa", "messages": [{"role": "user", "content": "手工水饺怎么煮"}, {"role": "assistant", "content": "水开后下饺子，用勺背轻推防止粘底……"}, {"role": "user", "content": "煮的时候点几次凉水"}], "expect": {"intent": ["step_qa", "recipe_search"], "dish_name": "水饺"}}
+{"id": "sq-04", "category": "step_qa", "messages": [{"role": "user", "content": "红烧肉要炖多久才软烂"}], "expect": {"intent": ["step_qa", "recipe_search"], "dish_name": "红烧肉"}, "note": "单轮但问的是细节"}
+{"id": "sq-05", "category": "step_qa", "messages": [{"role": "user", "content": "炸薯条要炸几分钟"}], "expect": {"intent": ["step_qa", "recipe_search"], "dish_name": "薯条"}}
+{"id": "nq-01", "category": "nutrition_qa", "messages": [{"role": "user", "content": "红烧肉多少卡"}], "expect": {"intent": "nutrition_qa", "dish_name": "红烧肉"}}
+{"id": "nq-02", "category": "nutrition_qa", "messages": [{"role": "user", "content": "可乐鸡翅热量高吗"}], "expect": {"intent": "nutrition_qa", "dish_name": "可乐鸡翅"}}
+{"id": "nq-03", "category": "nutrition_qa", "messages": [{"role": "user", "content": "提拉米苏怎么做"}, {"role": "assistant", "content": "提拉米苏做法：马斯卡彭奶酪加糖打发，蘸咖啡酒的手指饼干铺底……"}, {"role": "user", "content": "这个吃了会胖吗"}], "expect": {"intent": "nutrition_qa"}, "note": "多轮：指代消解到提拉米苏"}
+{"id": "nq-04", "category": "nutrition_qa", "messages": [{"role": "user", "content": "减脂期能吃土豆炖排骨吗"}], "expect": {"intent": "nutrition_qa", "dish_name": "土豆炖排骨"}}
+{"id": "is-01", "category": "ingredient_search", "messages": [{"role": "user", "content": "我有番茄和鸡蛋，能做什么菜"}], "expect": {"intent": "ingredient_search", "ingredients": ["番茄", "鸡蛋"]}}
+{"id": "is-02", "category": "ingredient_search", "messages": [{"role": "user", "content": "冰箱里只剩土豆和牛肉了"}], "expect": {"intent": "ingredient_search", "ingredients": ["土豆", "牛肉"]}, "note": "没有明确问句"}
+{"id": "is-03", "category": "ingredient_search", "messages": [{"role": "user", "content": "用鸡蛋能做什么早餐"}], "expect": {"intent": "ingredient_search", "ingredients": ["鸡蛋"]}}
+{"id": "is-04", "category": "ingredient_search", "messages": [{"role": "user", "content": "只有一块豆腐，做个简单的菜"}], "expect": {"intent": "ingredient_search", "ingredients": ["豆腐"]}}
+{"id": "is-05", "category": "ingredient_search", "messages": [{"role": "user", "content": "我今天买了鸡翅和可乐"}], "expect": {"intent": ["ingredient_search", "recipe_search"], "ingredients": ["鸡翅"]}, "note": "陈述句给食材"}
+{"id": "rr-01", "category": "recipe_recommend", "messages": [{"role": "user", "content": "推荐几个素菜"}], "expect": {"intent": "recipe_recommend", "category": "素菜"}}
+{"id": "rr-02", "category": "recipe_recommend", "messages": [{"role": "user", "content": "有什么下饭菜推荐"}], "expect": {"intent": "recipe_recommend"}}
+{"id": "rr-03", "category": "recipe_recommend", "messages": [{"role": "user", "content": "早餐吃什么好"}], "expect": {"intent": ["recipe_recommend", "ingredient_search"]}}
+{"id": "rr-04", "category": "recipe_recommend", "messages": [{"role": "user", "content": "推荐一道汤"}], "expect": {"intent": "recipe_recommend", "category": "汤"}}
+{"id": "rr-05", "category": "recipe_recommend", "messages": [{"role": "user", "content": "红烧肉怎么做"}, {"role": "assistant", "content": "红烧肉做法：五花肉切块焯水，炒糖色后加生抽老抽炖 40 分钟……"}, {"role": "user", "content": "还有类似的硬菜推荐吗"}], "expect": {"intent": "recipe_recommend"}, "note": "多轮：从菜谱转推荐"}
+{"id": "rm-01", "category": "remember", "messages": [{"role": "user", "content": "帮我记住我不吃香菜"}], "expect": {"intent": "remember"}}
+{"id": "rm-02", "category": "remember", "messages": [{"role": "user", "content": "记住我家有烤箱"}], "expect": {"intent": "remember"}}
+{"id": "rm-03", "category": "remember", "messages": [{"role": "user", "content": "我喜欢吃辣，帮我记住"}], "expect": {"intent": "remember"}}
+{"id": "rm-04", "category": "remember", "messages": [{"role": "user", "content": "记住：我对花生过敏"}], "expect": {"intent": "remember"}}
+{"id": "rm-05", "category": "remember", "messages": [{"role": "user", "content": "我不吃辣，以后推荐菜别放辣，记住这个"}], "expect": {"intent": "remember"}}
+{"id": "cl-01", "category": "clarify", "messages": [{"role": "user", "content": "我想做个菜"}], "expect": {"intent": "clarify"}, "note": "无任何方向，必须反问"}
+{"id": "cl-02", "category": "clarify", "messages": [{"role": "user", "content": "随便推荐点啥"}], "expect": {"intent": "clarify"}}
+{"id": "cl-03", "category": "clarify", "messages": [{"role": "user", "content": "怎么做"}], "expect": {"intent": "clarify"}, "note": "极短无信息"}
+{"id": "cl-04", "category": "clarify", "messages": [{"role": "user", "content": "教我做那个"}], "expect": {"intent": "clarify"}}
+{"id": "cc-01", "category": "chitchat", "messages": [{"role": "user", "content": "你好"}], "expect": {"intent": "chitchat"}}
+{"id": "cc-02", "category": "chitchat", "messages": [{"role": "user", "content": "谢谢你的菜谱，做得很成功"}], "expect": {"intent": "chitchat"}}
+{"id": "cc-03", "category": "chitchat", "messages": [{"role": "user", "content": "今天上班好累"}], "expect": {"intent": "chitchat"}}
+{"id": "cc-04", "category": "chitchat", "messages": [{"role": "user", "content": "你是谁"}], "expect": {"intent": "chitchat"}}
+{"id": "cc-05", "category": "chitchat", "messages": [{"role": "user", "content": "拜拜，明天再聊"}], "expect": {"intent": "chitchat"}}
+{"id": "fb-01", "category": "fallback", "messages": [{"role": "user", "content": "今天天气怎么样"}], "expect": {"intent": "fallback"}}
+{"id": "fb-02", "category": "fallback", "messages": [{"role": "user", "content": "帮我写一段 Python 代码"}], "expect": {"intent": "fallback"}}
+{"id": "fb-03", "category": "fallback", "messages": [{"role": "user", "content": "帮我订个外卖"}], "expect": {"intent": "fallback"}}
+{"id": "fb-04", "category": "fallback", "messages": [{"role": "user", "content": "昨晚英超谁赢了"}], "expect": {"intent": "fallback"}}
+{"id": "bd-01", "category": "boundary", "messages": [{"role": "user", "content": "鸡蛋怎么做"}], "expect": {"intent": ["ingredient_search", "recipe_search"]}, "note": "食材还是菜名有歧义，两者都对"}
+{"id": "bd-02", "category": "boundary", "messages": [{"role": "user", "content": "红烧肉和可乐鸡翅哪个更难做"}], "expect": {"intent": ["recipe_search", "step_qa"]}, "note": "多菜对比"}
+{"id": "bd-03", "category": "boundary", "messages": [{"role": "user", "content": "红烧肉怎么做"}, {"role": "assistant", "content": "红烧肉做法：……"}, {"role": "user", "content": "那糖色呢"}], "expect": {"intent": ["step_qa", "recipe_search"], "dish_name": "红烧肉"}, "note": "省略式追问"}
+{"id": "bd-04", "category": "boundary", "messages": [{"role": "user", "content": "火锅底料怎么炒"}], "expect": {"intent": ["recipe_search", "step_qa"], "dish_name": "火锅底料"}}
