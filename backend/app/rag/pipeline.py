@@ -27,38 +27,40 @@ logger = get_logger(__name__)
 
 
 class ConcurrentEmbeddings(Embeddings):
-    """并发 embedding 包装器：Ollama 逐条串行太慢，用线程池并发请求"""
+    """并发 embedding 包装器：文本分批后线程池并发请求（Ollama/DashScope 通用）"""
 
-    def __init__(self, base: Embeddings, max_workers: int = 4):
+    def __init__(self, base: Embeddings, max_workers: int = 4, batch_size: int = 10):
         self.base = base
         self.max_workers = max_workers
+        self.batch_size = batch_size
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        batches = [texts[i:i + self.batch_size] for i in range(0, len(texts), self.batch_size)]
         with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
-            return list(pool.map(self.base.embed_query, texts))
+            results = list(pool.map(self.base.embed_documents, batches))
+        return [vec for batch in results for vec in batch]
 
     def embed_query(self, text: str) -> list[float]:
         return self.base.embed_query(text)
 
 
 def get_embeddings():
-    """根据配置获取嵌入模型实例"""
+    """根据配置获取嵌入模型实例（统一套批量并发包装）"""
     provider = settings.rag.embedding_provider.lower()
 
     if provider == "ollama":
-        return ConcurrentEmbeddings(
-            OllamaEmbeddings(
-                model=settings.rag.embedding_model,
-                base_url=settings.rag.ollama_base_url
-            ),
-            max_workers=4,
+        base = OllamaEmbeddings(
+            model=settings.rag.embedding_model,
+            base_url=settings.rag.ollama_base_url
         )
     elif provider == "dashscope":
-        return DashScopeEmbeddings(
+        base = DashScopeEmbeddings(
             model=settings.rag.embedding_model
         )
     else:
         raise ValueError(f"Unsupported embedding provider: {provider}. Use 'ollama' or 'dashscope'")
+
+    return ConcurrentEmbeddings(base, max_workers=4, batch_size=10)
 
 
 class RAGPipeline:
@@ -84,7 +86,7 @@ class RAGPipeline:
             separators=["\n## ", "\n### ", "\n\n", "\n", "。", "；", ";", "，", ",", " ", ""],
             keep_separator="end",
         )
-        self.milvus_client = MilvusClient(url=settings.rag.milvus_url)
+        self.milvus_client = MilvusClient(uri=settings.rag.milvus_url)
 
     def load_recipes(self, dishes_dir: Path) -> tuple[list[RecipeChunk], list[Document]]:
         """加载菜品，转换为父块和子块"""
@@ -145,7 +147,7 @@ class RAGPipeline:
         self,
         child_chunks: list[Document],
         collection_name: str = None,
-        batch_size: int = 50,
+        batch_size: int = 200,
     ) -> str:
         """将子块分批入库到 Milvus（支持混合检索：稠密 + 稀疏向量）"""
         collection_name = collection_name or settings.rag.collection_name
