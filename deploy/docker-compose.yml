@@ -15,7 +15,7 @@ services:
       MILVUS_HOST: milvus
       MILVUS_PORT: 19530
     ports:
-      - "${APP_PORT:-8002}:8002"
+      - "127.0.0.1:${APP_PORT:-8002}:8002"
     depends_on:
       postgres:
         condition: service_healthy
@@ -64,7 +64,7 @@ services:
       POSTGRES_USER: ${DB_USER:-postgres}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
     ports:
-      - "${DB_PORT:-5432}:5432"
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
     volumes:
       - cook_postgres_data:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
@@ -105,8 +105,8 @@ services:
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin2026}
     command: minio server /minio_data --console-address ":9001"
     ports:
-      - "${MINIO_API_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
       - cook_minio_data:/minio_data
     healthcheck:
@@ -133,8 +133,8 @@ services:
       MINIO_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin2026}
     command: milvus run standalone
     ports:
-      - "${MILVUS_PORT:-19530}:19530"
-      - "9091:9091"
+      - "127.0.0.1:${MILVUS_PORT:-19530}:19530"
+      - "127.0.0.1:9091:9091"
     volumes:
       - cook_milvus_data:/var/lib/milvus
       - ./milvus/user.yaml:/milvus/configs/user.yaml:ro
@@ -152,7 +152,7 @@ services:
     container_name: cookAI-attu
     ports:
       # 宿主机 3000 留给 jy-admin 的 Vite 开发服务，Attu 改用 3001
-      - "3001:3000"
+      - "127.0.0.1:3001:3000"
     environment:
       - MILVUS_ADDRESS=milvus:19530
     volumes:

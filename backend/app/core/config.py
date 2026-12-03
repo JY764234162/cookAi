@@ -51,7 +51,8 @@ class LLMSettings(EnvSettings):
 
 class JWTSettings(EnvSettings):
     """JWT 认证配置"""
-    secret_key: str = Field(alias="JWT_SECRET_KEY", default="cookai-dev-secret-change-in-production")
+    # 无默认值：未配置时启动直接报错，防止公开默认值被用于伪造 token
+    secret_key: str = Field(alias="JWT_SECRET_KEY", default="")
     expire_days: int = Field(alias="JWT_EXPIRE_DAYS", default=7)
 
 class LoggingSettings(EnvSettings):

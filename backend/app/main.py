@@ -23,6 +23,13 @@ async def lifespan(app: FastAPI):
     # 启动事件
     logger.info("🚀 应用启动中...")
 
+    # 安全检查：JWT 密钥必须显式配置（默认值已在仓库公开，使用它等于不设防）
+    if not settings.jwt.secret_key:
+        raise RuntimeError(
+            "JWT_SECRET_KEY 未配置：请在 backend/.env 中设置强随机密钥"
+            "（生成：openssl rand -hex 32）"
+        )
+
     try:
         # 初始化数据库
         await init_db()
