@@ -34,6 +34,14 @@ class RecipeChunkRepository:
         result = await self.session.execute(stmt)
         return result.scalars().first()
 
+    async def find_titles_like(self, name: str) -> list[str]:
+        """标题模糊匹配（ILIKE %name%），用于菜名归一化（"红烧肉" → "简易红烧肉"）"""
+        stmt = select(RecipeChunk.recipe_id).where(
+            RecipeChunk.recipe_id.ilike(f"%{name}%")
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
     async def find_by_category(self, category: str) -> list[RecipeChunk]:
         """根据分类查询所有父块"""
         stmt = select(RecipeChunk).where(RecipeChunk.category == category)

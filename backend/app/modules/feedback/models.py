@@ -4,7 +4,7 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import String, Text, SmallInteger, DateTime, ForeignKey, func
+from sqlalchemy import String, Text, SmallInteger, DateTime, ForeignKey, Index, column, func
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -15,6 +15,16 @@ class MessageFeedback(Base):
     """单条 AI 回答的用户反馈（问答内容存快照，导出评测时不依赖 checkpoint）"""
 
     __tablename__ = "message_feedback"
+    # 同一用户对同一回答只有一条反馈（md5 表达式索引：text 列直接建 btree 有长度上限）
+    __table_args__ = (
+        Index(
+            "uq_feedback_per_message",
+            "user_id",
+            "session_id",
+            func.md5(column("assistant_content")),
+            unique=True,
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), primary_key=True, default=uuid4

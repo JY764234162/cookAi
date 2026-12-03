@@ -88,6 +88,11 @@ async def main():
         logger.info(f"   Collection: {collection_name}")
         logger.info(f"   子块总数: {len(recipe_children)}")
         logger.info(f"   父块总数: {len(recipe_parents)}")
+        logger.info(
+            "\n⚠️ 注意：入库过程是 drop + 重建 collection，期间检索不可用；"
+            "运行中的 backend 持有旧 collection 引用，请重启后再服务：\n"
+            "   docker compose restart backend   # 或重启本地 uvicorn 进程"
+        )
 
         return True
 

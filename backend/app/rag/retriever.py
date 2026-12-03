@@ -252,6 +252,46 @@ class CookingRetriever:
             logger.error(f"❌ 获取菜品完整内容失败: {e}")
             return None
 
+    async def find_recipe(self, dish_name: str) -> Optional[tuple[str, str]]:
+        """按菜名查找菜谱（精确 → 标题模糊匹配），返回 (标题, 完整内容)；找不到返回 None
+
+        多候选时用向量检索选最相关的一个。不做无门槛的向量兜底——
+        避免"佛跳墙"（库中没有）被匹配到不相干的菜。
+        """
+        try:
+            async with AsyncSessionFactory() as session:
+                repository = RecipeChunkRepository(session)
+
+                # 1. 精确匹配
+                parent = await repository.find_by_recipe_id(dish_name)
+                if parent:
+                    return parent.recipe_id, parent.content
+
+                # 2. 标题模糊匹配（"红烧肉" → 简易红烧肉/湖南家常红烧肉/...）
+                candidates = await repository.find_titles_like(dish_name)
+                if not candidates:
+                    return None
+                if len(candidates) == 1:
+                    title = candidates[0]
+                else:
+                    # 多候选：向量检索选语义最相关的（必须在候选集内）
+                    docs = await self.retrieve_recipes(dish_name, k=3)
+                    title = next(
+                        (
+                            d.metadata["recipe_title"]
+                            for d in docs
+                            if d.metadata.get("recipe_title") in candidates
+                        ),
+                        candidates[0],
+                    )
+
+                parent = await repository.find_by_recipe_id(title)
+                return (parent.recipe_id, parent.content) if parent else None
+
+        except Exception as e:
+            logger.error(f"❌ 菜名模糊匹配失败: {e}")
+            return None
+
     async def hybrid_search(
         self,
         query: str,

@@ -97,12 +97,13 @@ async def rag_qa_node(state: AgentState) -> dict:
 
     docs = await retriever.retrieve_recipes(query, k=3)
 
-    # 父块回填：命中菜品时取完整菜谱，保证步骤完整
+    # 父块回填：命中菜品时取完整菜谱（标题模糊匹配："红烧肉"→"简易红烧肉"），保证步骤完整
     if dish_name:
-        full_content = await retriever.get_recipe_full_content(dish_name)
-        if full_content:
-            docs = [d for d in docs if d.metadata.get("recipe_title") != dish_name]
-            context = f"【完整菜谱】《{dish_name}》\n{full_content}\n\n" + _format_docs(docs)
+        found = await retriever.find_recipe(dish_name)
+        if found:
+            title, full_content = found
+            docs = [d for d in docs if d.metadata.get("recipe_title") != title]
+            context = f"【完整菜谱】《{title}》\n{full_content}\n\n" + _format_docs(docs)
         else:
             context = _format_docs(docs)
     else:
@@ -233,19 +234,13 @@ async def cook_start_node(state: AgentState) -> dict:
     dish_name = slots.get("dish_name") or state["resolved_query"]
     retriever = await get_retriever()
 
-    full_content = await retriever.get_recipe_full_content(dish_name)
-    title = dish_name
-    if not full_content:
-        # 意图给的菜名与库内标题不完全一致时，用检索结果兜底匹配
-        docs = await retriever.retrieve_recipes(dish_name, k=1)
-        if docs and docs[0].metadata.get("recipe_title"):
-            title = docs[0].metadata["recipe_title"]
-            full_content = await retriever.get_recipe_full_content(title)
-
-    if not full_content:
+    # 精确 → 标题模糊匹配；找不到就明说，不做无门槛向量兜底（避免教做错菜）
+    found = await retriever.find_recipe(dish_name)
+    if not found:
         return {"messages": [AIMessage(
             content=f"知识库里没有找到《{dish_name}》的做法，换一道菜试试？也可以说「推荐几个菜」让我帮你选。"
         )]}
+    title, full_content = found
 
     ingredients, steps = parse_recipe_guide(full_content)
     if not steps:
