@@ -163,7 +163,11 @@ class CookingChatService:
                         inputs, config=config, version="v2",
                     ):
                         if event["event"] == "on_chat_model_end":
-                            # 记录最近一次 LLM 调用的 token 用量（最后一次即生成节点）
+                            # 记录最近一次 LLM 调用的 token 用量（最后一次即生成节点）；
+                            # nostream 的内部调用（意图识别/记忆提取）不计入——否则 interrupt
+                            # 挂起时 buffer 只剩哨兵，会被误判为有正文输出
+                            if "nostream" in event.get("tags", []):
+                                continue
                             usage = getattr(event["data"].get("output"), "usage_metadata", None)
                             if usage:
                                 last_usage = usage
@@ -202,9 +206,11 @@ class CookingChatService:
                 # 同会话连发时注册表可能已被新流覆盖，只清理自己的 entry
                 if self._active_streams.get(thread_key) is stream:
                     self._active_streams.pop(thread_key, None)
-                if stream.buffer:
-                    # 记忆提取只用正文，剔除用量哨兵
-                    _spawn(extract_and_save(user_id, user_message, stream.buffer.split(USAGE_SENTINEL)[0]))
+                reply_text = stream.buffer.split(USAGE_SENTINEL)[0].strip()
+                if reply_text:
+                    # 记忆提取只用正文；interrupt 挂起等无正文场景不提取
+                    # （否则用户尚未确认，偏好就被自动提取入库，绕过人工确认）
+                    _spawn(extract_and_save(user_id, user_message, reply_text))
 
         _spawn(run_graph())
         return stream
