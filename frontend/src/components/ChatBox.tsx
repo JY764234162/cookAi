@@ -668,12 +668,18 @@ export const ChatBox: FC<ChatBoxProps> = ({ onSendMessage }) => {
               <div className={styles.emptyIcon}>🍳</div>
               <h2>今天想做什么菜？</h2>
               <div className={styles.emptyHints}>
+                {/* 每个意图一条引导案例 */}
+                <span onClick={() => setInputValue('我要做可乐鸡翅，一步步教我')}>
+                  我要做可乐鸡翅，一步步教我
+                </span>
                 <span onClick={() => setInputValue('红烧肉怎么做？')}>红烧肉怎么做？</span>
+                <span onClick={() => setInputValue('炒糖色用什么火候？')}>炒糖色用什么火候？</span>
+                <span onClick={() => setInputValue('红烧肉多少卡？')}>红烧肉多少卡？</span>
                 <span onClick={() => setInputValue('我有番茄和鸡蛋，能做什么菜？')}>
                   我有番茄和鸡蛋，能做什么菜？
                 </span>
                 <span onClick={() => setInputValue('推荐几个素菜')}>推荐几个素菜</span>
-                <span onClick={() => setInputValue('红烧肉多少卡？')}>红烧肉多少卡？</span>
+                <span onClick={() => setInputValue('帮我记住我不吃香菜')}>帮我记住我不吃香菜</span>
               </div>
             </div>
           ) : deleteMode ? (
